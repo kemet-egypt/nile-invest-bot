@@ -392,7 +392,20 @@ def btn(text, data=None, url=None):
     return {"text": text, "callback_data": data}
 
 
+QUIET_USER_CHAT = os.environ.get("QUIET_USER_CHAT", "1") != "0"
+_ALLOW_USER_SEND = {"on": False}
+
+
 def send(chat_id, text, keyboard=None):
+    if QUIET_USER_CHAT:
+        try:
+            is_admin = chat_id in admin_ids()
+        except Exception:
+            is_admin = False
+        if not is_admin:
+            if not _ALLOW_USER_SEND["on"]:
+                return None
+            _ALLOW_USER_SEND["on"] = False
     params = {
         "chat_id": chat_id,
         "text": text,
@@ -1039,6 +1052,7 @@ def handle_message(msg):
         return
 
     if text.startswith("/start"):
+        _ALLOW_USER_SEND["on"] = True
         parts = text.split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_"):
             code = parts[1][4:]
