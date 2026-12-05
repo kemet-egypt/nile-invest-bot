@@ -2386,7 +2386,8 @@ def main():
         resolve_token()
         set_profile()
         if not admin_pw_set():
-            issue_setup_token()
+            if not setup_token():
+                issue_setup_token()
     except Exception:
         traceback.print_exc()
     threading.Thread(target=keepalive_loop, daemon=True).start()
