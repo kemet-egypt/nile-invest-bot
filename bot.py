@@ -1,60 +1,78 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Nile Invest - Telegram investment platform SIMULATION.
+NILE INVEST - Telegram platform SIMULATION.
 
-Every balance, deposit, withdrawal, profit and trade in this bot is virtual.
-No real money moves and no payment is ever collected.
-Standard library only: no pip install, no build step.
+Mirrors the layout and flow of a task-based watch-commerce platform, as a
+simulation: every balance, VIP level, task income, referral commission and
+withdrawal is virtual. No real money moves and no payment is ever collected.
+Standard library only.
 """
 import json
 import os
 import random
 import sqlite3
+import string
 import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.environ.get("ADMIN_ID") or 0)
-SUPPORT = os.environ.get("SUPPORT", "@your_support")
+SUPPORT = os.environ.get("SUPPORT", "@nileinvest_support")
 DB_PATH = os.environ.get("DB_PATH", "invest.db")
 PORT = int(os.environ.get("PORT") or 8080)
 
-BRAND = "Nile Invest"
-CUR = "$"
+BRAND = os.environ.get("BRAND", "NILE INVEST")
 TZ = timezone(timedelta(hours=2))
-START_BALANCE = 100.0
-CHECKIN_BONUS = 1.0
-REF_BONUS = 5.0
-FEE = 0.005
 
-FOOT = "\n\n🔸 <i>محاكاة — كل الأرصدة والأرباح افتراضية، مفيش فلوس حقيقية.</i>"
+FOOT = "\n\n🔸 <i>محاكاة — الأرصدة والأرباح والتحويلات افتراضية بالكامل.</i>"
 
-PLANS = {
-    "starter": {"name": "ستارتر", "rate": 0.015, "days": 7, "min": 10.0, "max": 500.0, "icon": "🥉"},
-    "silver": {"name": "سيلفر", "rate": 0.022, "days": 15, "min": 50.0, "max": 2000.0, "icon": "🥈"},
-    "gold": {"name": "جولد", "rate": 0.030, "days": 30, "min": 200.0, "max": 10000.0, "icon": "🥇"},
-    "vip": {"name": "VIP", "rate": 0.040, "days": 45, "min": 500.0, "max": 50000.0, "icon": "💎"},
-}
-
-ASSETS = {
-    "BTC": {"name": "بيتكوين", "price": 96400.0, "vol": 0.0030, "dec": 0},
-    "ETH": {"name": "إيثيريوم", "price": 3280.0, "vol": 0.0040, "dec": 0},
-    "GOLD": {"name": "ذهب (أونصة)", "price": 4180.0, "vol": 0.0015, "dec": 1},
-    "USDT": {"name": "USDT/USD", "price": 1.00, "vol": 0.0004, "dec": 2},
-}
+# price, daily income, total profit, tasks per day
+VIPS = [
+    {"lvl": 0, "price": 0.0, "daily": 1.00, "total": 100.00, "tasks": 1},
+    {"lvl": 1, "price": 9.0, "daily": 5.00, "total": 500.00, "tasks": 3},
+    {"lvl": 2, "price": 33.0, "daily": 23.00, "total": 2300.00, "tasks": 5},
+    {"lvl": 3, "price": 99.0, "daily": 75.00, "total": 7500.00, "tasks": 7},
+    {"lvl": 4, "price": 333.0, "daily": 283.00, "total": 28300.00, "tasks": 10},
+    {"lvl": 5, "price": 777.0, "daily": 669.00, "total": 66900.00, "tasks": 12},
+    {"lvl": 6, "price": 1333.0, "daily": 1159.00, "total": 115900.00, "tasks": 15},
+    {"lvl": 7, "price": 2222.0, "daily": 1933.00, "total": 193300.00, "tasks": 18},
+    {"lvl": 8, "price": 5555.0, "daily": 4833.00, "total": 483300.00, "tasks": 20},
+    {"lvl": 9, "price": 18888.0, "daily": 16433.00, "total": 1643300.00, "tasks": 25},
+]
 
 METHODS = {
-    "vodafone": {"name": "فودافون كاش", "number": "0100 000 0000", "note": "محفظة تجريبية"},
-    "instapay": {"name": "إنستا باي", "number": "demo@instapay", "note": "حساب تجريبي"},
-    "usdt": {"name": "USDT (TRC20)", "number": "TDemoWalletAddress0000000000000", "note": "شبكة تجريبية"},
-    "bank": {"name": "تحويل بنكي", "number": "EG00 0000 0000 0000 0000 0000 000", "note": "حساب تجريبي"},
+    "vodafone": {"name": "فودافون كاش", "number": "0100 000 0000"},
+    "instapay": {"name": "إنستا باي", "number": "demo@instapay"},
+    "usdt": {"name": "USDT (TRC20)", "number": "TDemoWallet000000000000000000000"},
+    "bank": {"name": "تحويل بنكي", "number": "EG00 0000 0000 0000 0000 0000 000"},
 }
+
+TICKER = [
+    "المتاجر في جميع أنحاء العالم تزيد الوعي بمنتجاتها عبر إتمام مهام البيع.",
+    "عمولات المهام تُضاف إلى محفظتك فور إتمام المهمة.",
+    "المستويات الأعلى تعطي مهام أكثر ودخلًا يوميًا أكبر.",
+    "دعوة الأصدقاء ترفع مستوى عضويتك وتمنحك عمولة على فريقك.",
+]
+
+ANNOUNCE_1 = (
+    "تستخدم {brand} تقنية البلوك تشين لبناء منصة لتطوير سلسلة أعمال التجارة الإلكترونية. "
+    "وبصفتنا شركة عالمية، يمتد نطاق أعمالنا ليشمل دولًا ومناطق متعددة. يدفع لنا العديد من التجار "
+    "عمولات يوميًا. نسعى لاستقطاب أعضاء من جميع أنحاء العالم لمساعدة التجار والمتاجر في جميع أنحاء "
+    "العالم على زيادة الوعي بمنتجاتهم. يمكن للمستخدمين إتمام مهام البيع باستخدام عملات متعددة عبر المنصة."
+)
+ANNOUNCE_2 = (
+    "يعمل النظام بشكل آلي بالكامل: ما عليك سوى تفعيل مستوى والوصول إلى صفحة المهام، وإتمام العضوية (VIP) "
+    "المميزة لكسب عمولات تتراوح بين 1 و16,999 دولار أمريكي (USDT). يمكنك سحب أرباحك فور إتمام المهمة. "
+    "تتمثل مهمتنا الأساسية في مساعدة منصات التجارة الإلكترونية العالمية الكبرى على تحسين تصنيفات المنتجات. "
+    "على منصة {brand}، ستنشئ طلبات منتجات افتراضية ثم تُكملها وتحصل على عمولتها."
+)
 
 # ---------------------------------------------------------------- database
 
@@ -100,44 +118,34 @@ def init_db():
             CREATE TABLE IF NOT EXISTS users(
                 user_id INTEGER PRIMARY KEY,
                 username TEXT, first_name TEXT,
-                balance REAL DEFAULT 0,
-                total_deposit REAL DEFAULT 0,
-                total_withdraw REAL DEFAULT 0,
-                total_profit REAL DEFAULT 0,
-                referred_by INTEGER,
-                ref_count INTEGER DEFAULT 0,
-                last_checkin TEXT,
+                account_no TEXT, ref_code TEXT, referred_by INTEGER,
+                balance REAL DEFAULT 0, vip INTEGER DEFAULT 0,
+                recharge REAL DEFAULT 0, total_withdraw REAL DEFAULT 0,
+                total_profit REAL DEFAULT 0, ref_count INTEGER DEFAULT 0,
+                task_date TEXT, tasks_done INTEGER DEFAULT 0,
+                wheel_ts REAL DEFAULT 0, seen_announce INTEGER DEFAULT 0,
                 joined REAL
-            );
-            CREATE TABLE IF NOT EXISTS investments(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER, plan TEXT, amount REAL, rate REAL, days INTEGER,
-                started REAL, ends REAL, last_accrual REAL, accrued REAL DEFAULT 0,
-                status TEXT DEFAULT 'active'
             );
             CREATE TABLE IF NOT EXISTS txs(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER, kind TEXT, amount REAL, note TEXT, ts REAL
             );
-            CREATE TABLE IF NOT EXISTS holdings(
-                user_id INTEGER, symbol TEXT, qty REAL, cost REAL,
-                PRIMARY KEY(user_id, symbol)
+            CREATE TABLE IF NOT EXISTS vip_log(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, vip INTEGER, price REAL, ts REAL
             );
-            CREATE TABLE IF NOT EXISTS prices(
-                symbol TEXT PRIMARY KEY, price REAL, updated REAL
-            );
-            CREATE TABLE IF NOT EXISTS hist(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, price REAL, ts REAL
+            CREATE TABLE IF NOT EXISTS tasks(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, day TEXT, price REAL, income REAL,
+                status TEXT DEFAULT 'progress', ts REAL
             );
             """
         )
         c.commit()
-        for sym, a in ASSETS.items():
-            c.execute(
-                "INSERT OR IGNORE INTO prices(symbol, price, updated) VALUES(?,?,?)",
-                (sym, a["price"], time.time()),
-            )
-        c.commit()
+
+
+def rnd_code(n=6):
+    return "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(n))
 
 
 def get_user(user_id, username=None, first_name=None):
@@ -146,11 +154,12 @@ def get_user(user_id, username=None, first_name=None):
         if username and username != u["username"]:
             x("UPDATE users SET username=? WHERE user_id=?", (username, user_id))
         return one("SELECT * FROM users WHERE user_id=?", (user_id,))
+    acc = "".join(random.choice("0123456789") for _ in range(10))
     x(
-        "INSERT INTO users(user_id, username, first_name, balance, joined) VALUES(?,?,?,?,?)",
-        (user_id, username, first_name, START_BALANCE, time.time()),
+        "INSERT INTO users(user_id, username, first_name, account_no, ref_code, joined)"
+        " VALUES(?,?,?,?,?,?)",
+        (user_id, username, first_name, acc, rnd_code(), time.time()),
     )
-    add_tx(user_id, "bonus", START_BALANCE, "رصيد ترحيبي تجريبي")
     return one("SELECT * FROM users WHERE user_id=?", (user_id,))
 
 
@@ -170,13 +179,9 @@ def add_balance(user_id, amount):
 
 def money(v):
     try:
-        return f"{CUR}{v:,.0f}"
+        return f"${v:,.2f}"
     except Exception:
-        return f"{CUR}{v}"
-
-
-def money2(v):
-    return f"{CUR}{v:,.2f}"
+        return f"${v}"
 
 
 def dstr(ts):
@@ -187,62 +192,19 @@ def today():
     return datetime.now(TZ).strftime("%Y-%m-%d")
 
 
-def price_of(symbol):
-    r = one("SELECT price FROM prices WHERE symbol=?", (symbol,))
-    return float(r["price"]) if r else ASSETS[symbol]["price"]
+def vip_info(lvl):
+    lvl = max(0, min(9, int(lvl)))
+    return VIPS[lvl]
 
 
-def invested_of(user_id):
-    r = one(
-        "SELECT COALESCE(SUM(amount),0) AS s FROM investments WHERE user_id=? AND status='active'",
-        (user_id,),
-    )
-    return float(r["s"] or 0)
+def mask(name):
+    name = (name or "user").replace("@", "")
+    if len(name) <= 3:
+        return name + "*****"
+    return name[:3] + "*****" + name[-1]
 
 
-def holdings_of(user_id):
-    return q("SELECT * FROM holdings WHERE user_id=? AND qty > 0", (user_id,))
-
-
-def holdings_value(user_id):
-    total = 0.0
-    for h in holdings_of(user_id):
-        total += float(h["qty"]) * price_of(h["symbol"])
-    return total
-
-
-def accrued_of(user_id):
-    r = one(
-        "SELECT COALESCE(SUM(accrued),0) AS s FROM investments WHERE user_id=? AND status='active'",
-        (user_id,),
-    )
-    return float(r["s"] or 0)
-
-
-def spark(symbol):
-    rows = q("SELECT price FROM hist WHERE symbol=? ORDER BY ts DESC LIMIT 24", (symbol,))
-    vals = [float(r["price"]) for r in reversed(rows)]
-    if len(vals) < 2:
-        return ""
-    lo, hi = min(vals), max(vals)
-    if hi <= lo:
-        return "▄" * len(vals)
-    blocks = "▁▂▃▄▅▆▇█"
-    return "".join(blocks[int((v - lo) / (hi - lo) * (len(blocks) - 1))] for v in vals)
-
-
-def change_pct(symbol):
-    rows = q("SELECT price FROM hist WHERE symbol=? ORDER BY ts DESC LIMIT 24", (symbol,))
-    if len(rows) < 2:
-        return 0.0
-    last = float(rows[0]["price"])
-    first = float(rows[-1]["price"])
-    if first <= 0:
-        return 0.0
-    return (last - first) / first * 100.0
-
-
-# ---------------------------------------------------------------- telegram api
+# ---------------------------------------------------------------- telegram
 
 API = "https://api.telegram.org/bot{}/".format(TOKEN)
 
@@ -256,27 +218,32 @@ def api(method, **params):
         with urllib.request.urlopen(req, timeout=40) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
-        print("API error", method, e.code, body, flush=True)
-        return {"ok": False, "error": body}
+        print("API error", method, e.code, e.read().decode("utf-8", "replace"), flush=True)
+        return {"ok": False}
     except Exception as e:
         print("API exception", method, e, flush=True)
-        return {"ok": False, "error": str(e)}
+        return {"ok": False}
 
 
-def send(chat_id, text, kb=None):
+def btn(text, data=None, url=None):
+    if url:
+        return {"text": text, "url": url}
+    return {"text": text, "callback_data": data}
+
+
+def send(chat_id, text, keyboard=None):
     params = {
         "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
-    if kb:
-        params["reply_markup"] = {"inline_keyboard": kb}
+    if keyboard:
+        params["reply_markup"] = {"inline_keyboard": keyboard}
     return api("sendMessage", **params)
 
 
-def edit(chat_id, message_id, text, kb=None):
+def edit(chat_id, message_id, text, keyboard=None):
     params = {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -284,329 +251,502 @@ def edit(chat_id, message_id, text, kb=None):
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
-    if kb:
-        params["reply_markup"] = {"inline_keyboard": kb}
+    if keyboard:
+        params["reply_markup"] = {"inline_keyboard": keyboard}
     return api("editMessageText", **params)
 
 
-def kb(*rows):
-    return [[{"text": t, "callback_data": d} for (t, d) in row] for row in rows]
+def tabbar(active=""):
+    mark = lambda k, label: ("• " if active == k else "") + label
+    return [
+        [btn(mark("home", "🏠 بيت"), "t:home"), btn(mark("task", "📋 مهمة"), "t:task"), btn(mark("team", "👥 فريق"), "t:team")],
+        [btn(mark("vip", "👑 كبار الشخصيات"), "t:vip"), btn(mark("me", "👤 أنا"), "t:me")],
+    ]
 
 
-# ---------------------------------------------------------------- views
+# ---------------------------------------------------------------- screens
 
 
-def home_view():
+def kb_home():
+    return [
+        [btn("💰 تعبئة رصيد", "t:dep"), btn("💸 ينسحب", "t:wd")],
+        [btn("🎯 برنامج", "t:act"), btn("🏢 الشركة", "t:company")],
+        [btn("🎡 عجلة الحظ", "t:wheel"), btn("🏆 قائمة الأعضاء", "t:members")],
+    ] + tabbar("home")
+
+
+def view_home(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    v = vip_info(u["vip"])
+    tick = TICKER[int(time.time() // 60) % len(TICKER)]
     text = (
-        f"🏦 <b>{BRAND}</b>\n"
-        "منصة استثمار — <b>نسخة محاكاة</b>\n\n"
-        "اختار من القائمة 👇"
+        f"<b>{BRAND}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"<b>balance</b>\n"
+        f"<b>{money(u['balance'])}</b>\n\n"
+        f"<code>{u['account_no']}</code>   <b>VIP{u['vip']}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📢 {tick}"
     )
-    return text + FOOT, kb(
-        [("💼 محفظتي", "m:wallet"), ("📈 خطط الاستثمار", "m:plans")],
-        [("📊 السوق المباشر", "m:market"), ("💳 إيداع / سحب", "m:pay")],
-        [("🎁 الإحالة", "m:ref"), ("📜 العمليات", "m:tx:0")],
-        [("✅ حضور اليوم", "m:checkin"), ("ℹ️ عن المنصة", "m:about")],
-    )
+    return text + FOOT, kb_home()
 
 
-def wallet_view(user_id):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    inv = invested_of(user_id)
-    hold = holdings_value(user_id)
-    acc = accrued_of(user_id)
-    total = float(u["balance"]) + inv + hold
-    active = one(
-        "SELECT COUNT(*) AS c FROM investments WHERE user_id=? AND status='active'",
-        (user_id,),
-    )["c"]
+def view_announce(page=1):
+    body = ANNOUNCE_1 if page == 1 else ANNOUNCE_2
+    text = "إعلان\n━━━━━━━━━━━━━━━\n\n" + body.format(brand=BRAND)
+    if page == 1:
+        k = [[btn("يغلق", "a:close"), btn("التالي", "a:2")]]
+    else:
+        k = [[btn("يغلق", "a:close")]]
+    return text + FOOT, k
+
+
+def view_act(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
     text = (
-        "💼 <b>محفظتي</b>\n\n"
-        f"💰 الرصيد المتاح: <b>{money(u['balance'])}</b>\n"
-        f"📈 في الاستثمارات: {money(inv)}\n"
-        f"🪙 في السوق: {money(hold)}\n"
-        f"💵 أرباح جارية: {money(acc)}\n"
-        "━━━━━━━━━━━━\n"
-        f"🏦 إجمالي المحفظة: <b>{money(total)}</b>\n\n"
-        f"📌 استثمارات نشطة: {active}\n"
-        f"📥 إجمالي الإيداع: {money(u['total_deposit'])}\n"
-        f"📤 إجمالي السحب: {money(u['total_withdraw'])}\n"
-        f"🎯 إجمالي الأرباح: {money(u['total_profit'])}"
+        "الأنشطة\n\n"
+        f"🟢 <b>+23.00 USDT</b>  ب A تمت دعوة 33 عضوًا من المستوى VIP2 مجانًا.\n"
+        f"    <i>دعواتك الحالية: {u['ref_count'] or 0}</i>\n\n"
+        f"🟢 <b>+75.00 USDT</b>  نجحت في دعوة 4 أعضاء من المستوى VIP3 لإكمال عملية إعادة الشحن.\n\n"
+        "قاعة المهام\n"
+        "━━━━━━━━━━━━━━━"
     )
-    return text + FOOT, kb(
-        [("📈 استثمر الآن", "m:plans"), ("💳 إيداع", "m:pay")],
-        [("🏠 القائمة الرئيسية", "m:home")],
-    )
+    rows = []
+    for v in VIPS[:6]:
+        lock = "🔓" if v["lvl"] <= u["vip"] else "🔒"
+        rows.append([btn(f"{lock} VIP{v['lvl']} — فتح المبلغ {money(v['price'])}", f"v:{v['lvl']}")])
+    rows.append([btn("عرض كل المستويات ➡️", "t:vip")])
+    rows += tabbar("home")
+    return text + FOOT, rows
 
 
-def plans_view():
-    text = "📈 <b>خطط الاستثمار</b>\n\n"
-    for key, p in PLANS.items():
-        total = p["rate"] * p["days"] * 100
-        text += (
-            f"{p['icon']} <b>{p['name']}</b> — {p['rate']*100:.1f}% يومي\n"
-            f"   المدة: {p['days']} يوم · إجمالي العائد: {total:.0f}%\n"
-            f"   الحد الأدنى: {money(p['min'])}\n\n"
+def view_vip(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    lines = ["سجل الترقية", "━━━━━━━━━━━━━━━", ""]
+    rows = []
+    for v in VIPS:
+        state = "نشط ✅" if u["vip"] >= v["lvl"] else "مقفول 🔒"
+        lines.append(
+            f"<b>VIP{v['lvl']}</b> — {state}\n"
+            f"مهام يومية: {v['tasks']} · دخل يومي: {v['daily']:.2f}\n"
+            f"إجمالي الربح: {v['total']:.2f} USDT\n"
+            f"فتح: {v['price']:.2f} USDT\n"
         )
-    text += "الأرباح بتتحسب لحظة بلحظة وتتضاف لرصيدك تلقائيًا."
+        if u["vip"] < v["lvl"]:
+            rows.append([btn(f"افتح الآن {money(v['price'])} — VIP{v['lvl']}", f"v:{v['lvl']}")])
+    rows += tabbar("vip")
+    return "\n".join(lines) + FOOT, rows
+
+
+def view_vip_detail(uid, lvl):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    v = vip_info(lvl)
+    if u["vip"] >= v["lvl"]:
+        state = "مفعّل ✅"
+    elif lvl == u["vip"] + 1:
+        state = "متاح للفتح"
+    else:
+        state = f"مقفول — افتح VIP{lvl - 1} الأول"
+    text = (
+        f"<b>VIP{lvl}</b>\n━━━━━━━━━━━━━━━\n"
+        f"فتح المبلغ: <b>{money(v['price'])}</b>\n"
+        f"مهام يومية: {v['tasks']}\n"
+        f"دخل يومي: <b>{money(v['daily'])}</b>\n"
+        f"إجمالي الربح: {money(v['total'])} USDT\n"
+        f"صلاحية: 100 يوم\n\n"
+        f"الحالة: {state}\n"
+        f"رصيدك: <b>{money(u['balance'])}</b>"
+    )
     rows = []
-    for key, p in PLANS.items():
-        rows.append([(f"{p['icon']} {p['name']}", f"plan:{key}")])
-    rows.append([("🏠 القائمة الرئيسية", "m:home")])
-    return text + FOOT, kb(*rows)
+    if u["vip"] < v["lvl"]:
+        rows.append([btn(f"افتح الآن {money(v['price'])}", f"vbuy:{lvl}")])
+    rows.append([btn("⬅️ سجل الترقية", "t:vip")])
+    rows += tabbar("vip")
+    return text + FOOT, rows
 
 
-def market_view():
-    text = "📊 <b>السوق المباشر</b> <i>(أسعار محاكاة)</i>\n\n"
-    for sym, a in ASSETS.items():
-        p = price_of(sym)
-        ch = change_pct(sym)
-        arrow = "🟢" if ch >= 0 else "🔴"
-        sp = spark(sym)
-        if a["dec"] == 0:
-            ps = f"{p:,.0f}"
-        elif a["dec"] == 1:
-            ps = f"{p:,.1f}"
+def task_counts(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    day = today()
+    if u["task_date"] != day:
+        x("UPDATE users SET task_date=?, tasks_done=0 WHERE user_id=?", (day, uid))
+        x("DELETE FROM tasks WHERE user_id=? AND day<>?", (uid, day))
+        u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    v = vip_info(u["vip"])
+    total = v["tasks"]
+    done = int(u["tasks_done"] or 0)
+    open_rows = q(
+        "SELECT * FROM tasks WHERE user_id=? AND day=? AND status='progress' ORDER BY id", (uid, day)
+    )
+    if not open_rows and done < total:
+        per = v["daily"] / max(1, total)
+        for i in range(done, total):
+            x(
+                "INSERT INTO tasks(user_id, day, price, income, status, ts) VALUES(?,?,?,?,'progress',?)",
+                (uid, day, round(per * 10, 2), round(per, 2), time.time()),
+            )
+    return total, done
+
+
+def view_task(uid, tab="progress"):
+    total, done = task_counts(uid)
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    day = today()
+    remaining = max(0, total - done)
+    end = datetime.now(TZ).replace(hour=23, minute=59, second=59, microsecond=0)
+    left = max(0, int((end - datetime.now(TZ)).total_seconds()))
+    hh, mm, ss = left // 3600, (left % 3600) // 60, left % 60
+    text = (
+        "إعادة تعيين المهمة\n"
+        f"<b>{hh:02d}:{mm:02d}:{ss:02d}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"المهام المتبقية اليوم: <b>{remaining}</b>\n"
+        f"جميع المهام لهذا اليوم: <b>{total}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+    )
+    rows = [[btn("في تَقَدّم" if tab == "progress" else "· في تَقَدّم", "tk:progress"),
+             btn("مكتمل" if tab == "done" else "· مكتمل", "tk:done")]]
+    if tab == "progress":
+        row = one(
+            "SELECT * FROM tasks WHERE user_id=? AND day=? AND status='progress' ORDER BY id LIMIT 1",
+            (uid, day),
+        )
+        if row:
+            text += (
+                f"\n<b>{BRAND}</b>\n"
+                f"سعر   {row['price']:.2f}\n"
+                f"دخل   {row['income']:.2f}\n"
+            )
+            rows.append([btn("إكمال", f"tkdone:{row['id']}")])
         else:
-            ps = f"{p:,.2f}"
-        text += f"{arrow} <b>{sym}</b> · {a['name']}\n   {ps} {CUR}  ({ch:+.2f}%)\n   {sp}\n\n"
-    rows = []
-    for sym in ASSETS:
-        rows.append([(f"🪙 {sym}", f"asset:{sym}")])
-    rows.append([("🔄 تحديث", "m:market")])
-    rows.append([("🏠 القائمة الرئيسية", "m:home")])
-    return text + FOOT, kb(*rows)
+            text += "\nخلصت مهام النهاردة. عود غدًا بعد إعادة التعيين."
+    else:
+        done_rows = q(
+            "SELECT * FROM tasks WHERE user_id=? AND day=? AND status='done' ORDER BY id DESC LIMIT 5",
+            (uid, day),
+        )
+        if done_rows:
+            text += "\n" + "\n".join(
+                f"✅ {BRAND} · سعر {r['price']:.2f} · دخل {r['income']:.2f}" for r in done_rows
+            )
+        else:
+            text += "\nمفيش مهام مكتملة النهاردة."
+    rows += tabbar("task")
+    return text + FOOT, rows
 
 
-def asset_view(symbol):
-    a = ASSETS[symbol]
-    p = price_of(symbol)
-    ch = change_pct(symbol)
-    sp = spark(symbol)
+def view_team(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    me = api("getMe")
+    uname = (me.get("result") or {}).get("username", "") if me.get("ok") else ""
+    link = f"https://t.me/{uname}?start=ref_{u['ref_code']}" if uname else "—"
+    share_text = f"انضم معايا على {BRAND} وابدأ في الربح"
     text = (
-        f"🪙 <b>{symbol}</b> · {a['name']}\n\n"
-        f"السعر الحالي: <b>{p:,.{a['dec']}f} {CUR}</b>\n"
-        f"تغير اليوم: {ch:+.2f}%\n"
-        f"{sp}\n\n"
-        f"عمولة التداول: {FEE*100:.1f}%\n"
-        f"الحد الأدنى للشراء: {money(10)}"
+        "شفرة الدعوة:\n"
+        f"<code>{u['ref_code']}</code>\n\n"
+        f"شارك رابط الإحالة الخاص بك وابدأ في الربح\n"
+        f"<code>{link}</code>\n\n"
+        "📅 فترة الاختيار\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"حجم الفريق: {u['ref_count'] or 0}    إعادة شحن الفريق: $0.00\n"
+        f"انسحاب الفريق: $0.00    فريق جديد: {u['ref_count'] or 0}\n"
+        "إعادة الشحن لأول مرة: 0    الانسحاب الأول: 0\n"
+        "━━━━━━━━━━━━━━━\n"
+        "مستوى 1 — نسبة العمولة <b>10%</b>\n"
+        "مستوى 2 — نسبة العمولة <b>3%</b>\n"
+        "مستوى 3 — نسبة العمولة <b>1%</b>"
     )
-    return text + FOOT, kb(
-        [(f"🟢 شراء {symbol}", f"buy:{symbol}"), (f"🔴 بيع {symbol}", f"sell:{symbol}")],
-        [("⬅️ السوق", "m:market")],
-    )
+    rows = [
+        [btn("X", url=f"https://twitter.com/intent/tweet?text={urllib.parse.quote(share_text)}%20{urllib.parse.quote(link)}"),
+         btn("Facebook", url=f"https://www.facebook.com/sharer/sharer.php?u={urllib.parse.quote(link)}"),
+         btn("Telegram", url=f"https://t.me/share/url?url={urllib.parse.quote(link)}&text={urllib.parse.quote(share_text)}")],
+        [btn("WhatsApp", url=f"https://wa.me/?text={urllib.parse.quote(share_text + ' ' + link)}"),
+         btn("Instagram", url="https://www.instagram.com/"),
+         btn("TikTok", url="https://www.tiktok.com/")],
+        [btn("📋 نسخ الرابط", "copy:link")],
+    ]
+    rows += tabbar("team")
+    return text + FOOT, rows
 
 
-def pay_view():
+def view_me(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
     text = (
-        "💳 <b>الإيداع والسحب</b>\n\n"
-        "اختار العملية اللي عايزها.\n"
-        "<i>كل التحويلات هنا وهمية وبتتضاف للرصيد الافتراضي فورًا.</i>"
+        f"<b>{BRAND}</b>\n"
+        f"رقم الحساب: <code>{u['account_no']}</code>\n"
+        f"<b>VIP{u['vip']}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"الرصيد الإجمالي (USDT): <b>{money(u['balance'])}</b>\n"
+        f"مبلغ إعادة الشحن (USDT): {money(u['recharge'])}"
     )
-    return text + FOOT, kb(
-        [("📥 إيداع", "dep:menu"), ("📤 سحب", "wd:menu")],
-        [("🏠 القائمة الرئيسية", "m:home")],
-    )
+    rows = [
+        [btn("💰 تعبئة رصيد", "t:dep"), btn("💸 ينسحب", "t:wd")],
+        [btn("🧾 حساب", "t:account"), btn("📊 السجلات المالية", "t:tx:0")],
+        [btn("🔒 تغيير كلمة المرور", "t:passwd")],
+    ] + tabbar("me")
+    return text + FOOT, rows
 
 
-def dep_menu():
-    text = "📥 <b>إيداع</b>\n\nاختار المبلغ:"
-    return text + FOOT, kb(
-        [("$50", "dep:50"), ("$100", "dep:100")],
-        [("$250", "dep:250"), ("$500", "dep:500")],
-        [("✏️ مبلغ آخر", "dep:other")],
-        [("⬅️ رجوع", "m:pay")],
-    )
-
-
-def dep_methods(amount):
+def view_company():
     text = (
-        f"📥 إيداع <b>{money(amount)}</b>\n\n"
-        "اختار طريقة الدفع:"
-    )
-    return text + FOOT, kb(
-        [("📱 فودافون كاش", f"depm:vodafone:{amount:.0f}")],
-        [("🏧 إنستا باي", f"depm:instapay:{amount:.0f}")],
-        [("🪙 USDT (TRC20)", f"depm:usdt:{amount:.0f}")],
-        [("🏦 تحويل بنكي", f"depm:bank:{amount:.0f}")],
-        [("⬅️ رجوع", "dep:menu")],
-    )
-
-
-def dep_confirm(method, amount):
-    m = METHODS[method]
-    text = (
-        f"📥 <b>إيداع {money(amount)}</b>\n\n"
-        f"الطريقة: {m['name']}\n"
-        f"البيانات: <code>{m['number']}</code>\n"
-        f"<i>{m['note']}</i>\n\n"
-        "حوّل المبلغ على البيانات دي، وبعدين اضغط تأكيد.\n"
-        "⏱ التحويلات بتتأكد في أقل من دقيقة."
-    )
-    return text + FOOT, kb(
-        [("✅ تم التحويل", f"depok:{method}:{amount:.0f}")],
-        [("⬅️ رجوع", "dep:menu")],
-    )
-
-
-def wd_menu(user_id):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    text = (
-        "📤 <b>سحب</b>\n\n"
-        f"الرصيد المتاح: <b>{money(u['balance'])}</b>\n"
-        f"الحد الأدنى للسحب: {money(20)}\n\n"
-        "اكتب المبلغ اللي عايز تسحبه:"
-    )
-    return text + FOOT, kb([("⬅️ رجوع", "m:pay")])
-
-
-def about_view():
-    text = (
-        f"ℹ️ <b>عن {BRAND}</b>\n\n"
-        f"{BRAND} منصة استثمار <b>تجريبية (محاكاة)</b> بتشتغل بنفس شكل المنصات الحقيقية: "
-        "محفظة، إيداع وسحب، خطط استثمار بأرباح يومية، سوق لحظي، وإحالات.\n\n"
-        "⚠️ <b>مهم:</b> كل الأرصدة والأرباح والتحويلات افتراضية. "
-        "البوت مابياخدش فلوس حقيقية من حد، ومابيدفعش فلوس حقيقية لحد. "
-        "الغرض تعليمي/عرض فقط.\n\n"
+        f"🏢 <b>{BRAND}</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        "منصة مهام تجارة إلكترونية: تُنشئ طلبات منتجات افتراضية وتُكملها وتحصل على عمولتها.\n\n"
+        "🔸 <b>البيانات توضيحية</b> — هذه نسخة محاكاة تعليمية. لا توجد شركة مسجّلة، "
+        "ولا تراخيص، ولا أموال حقيقية، ولا أرباح حقيقية.\n\n"
         f"الدعم: {SUPPORT}"
     )
-    return text, kb([("🏠 القائمة الرئيسية", "m:home")])
+    return text, [[btn("📢 الإعلان", "a:1"), btn("🏆 قائمة الأعضاء", "t:members")]] + tabbar("home")
 
 
-def stats_view(user_id):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    inv = invested_of(user_id)
-    hold = holdings_value(user_id)
-    total = float(u["balance"]) + inv + hold
-    rank = one(
-        "SELECT COUNT(*) + 1 AS r FROM users WHERE balance + COALESCE((SELECT SUM(amount) FROM investments WHERE user_id=users.user_id AND status='active'),0) > ?",
-        (total,),
-    )["r"]
-    users = one("SELECT COUNT(*) AS c FROM users")["c"]
-    days = max(1.0, (time.time() - float(u["joined"] or time.time())) / 86400.0)
-    text = (
-        "📊 <b>إحصائياتي</b>\n\n"
-        f"🏦 إجمالي المحفظة: <b>{money(total)}</b>\n"
-        f"💵 أرباح جارية: {money(accrued_of(user_id))}\n"
-        f"🎯 أرباح محققة: {money(u['total_profit'])}\n"
-        f"👥 إحالات: {u['ref_count'] or 0}\n"
-        f"🏅 ترتيبك: #{rank} من {users}\n"
-        f"📅 عضو معانا من: {days:.0f} يوم"
+def view_members(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    rows_db = q(
+        "SELECT first_name, username, vip, total_profit FROM users WHERE user_id<>? ORDER BY total_profit DESC LIMIT 8",
+        (uid,),
     )
-    return text + FOOT, kb([("🏠 القائمة الرئيسية", "m:home")])
+    lines = ["قائمة الأعضاء", "━━━━━━━━━━━━━━━"]
+    if rows_db:
+        for r in rows_db:
+            lines.append(
+                f"@{mask(r['username'] or r['first_name'])}  <b>+{money(r['total_profit'] or 0)}</b>  VIP{r['vip']}"
+            )
+    demo = [
+        ("8gpw", 69.00, 2), ("m7dh", 1415.00, 4), ("k3la", 240.00, 1),
+        ("z9qd", 888.00, 3), ("n4tb", 16990.00, 9), ("r6hy", 55.00, 1),
+    ]
+    for name, amt, lvl in demo:
+        lines.append(f"@{name}*****  <b>+{money(amt)}</b>  VIP{lvl}")
+    lines.append("")
+    lines.append("🔸 أسماء وأرقام توضيحية داخل المحاكاة.")
+    return "\n".join(lines) + FOOT, [[btn("🔄 تحديث", "t:members")]] + tabbar("home")
 
 
-def ref_view(user_id, bot_username):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    link = f"https://t.me/{bot_username}?start=ref_{user_id}" if bot_username else "—"
+def view_wheel(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    wait = max(0, int((float(u["wheel_ts"] or 0) + 6 * 3600) - time.time()))
     text = (
-        "🎁 <b>نظام الإحالة</b>\n\n"
-        f"لينك الإحالة بتاعك:\n<code>{link}</code>\n\n"
-        f"مكافأة {money(REF_BONUS)} ليك و{name_bonus()} لصاحبك بعد أول إيداع بقيمة {money(20)}.\n\n"
-        f"👥 عدد إحالاتك: <b>{u['ref_count'] or 0}</b>"
+        "🎡 عجلة الحظ\n"
+        "━━━━━━━━━━━━━━━\n"
+        "الأوقات المتبقية: "
+        + (f"{wait // 3600:02d}:{(wait % 3600) // 60:02d}" if wait else "0")
+        + "\n\n"
+        "ادعُ 99 صديقًا لإعادة تعيين العجلة.\n"
+        "الجوائز: 5.5K · 35.5K · 15.5K · 55.00 · 1.55 · 555.00 · 0.55 · 55.5K"
     )
-    return text + FOOT, kb([("🏠 القائمة الرئيسية", "m:home")])
+    rows = []
+    if wait:
+        rows.append([btn("⏳ متاح بعد قليل", "noop")])
+    else:
+        rows.append([btn("يشــارك", "spin")])
+    rows += tabbar("home")
+    return text + FOOT, rows
 
 
-def name_bonus():
-    return money(REF_BONUS)
+def view_dep(uid):
+    text = "💰 تعبئة رصيد\n\nاختار المبلغ (محاكاة — مفيش دفع حقيقي):"
+    return text + FOOT, [
+        [btn("$9", "d:9"), btn("$33", "d:33"), btn("$99", "d:99")],
+        [btn("$333", "d:333"), btn("$777", "d:777"), btn("$1333", "d:1333")],
+        [btn("✏️ مبلغ آخر", "d:other")],
+    ] + tabbar("me")
 
 
-def tx_view(user_id, page):
+def view_dep_methods(amount):
+    text = f"💰 تعبئة رصيد {money(amount)}\n\nاختار طريقة الدفع:"
+    return text + FOOT, [
+        [btn("📱 فودافون كاش", f"dm:vodafone:{amount:.0f}")],
+        [btn("🏧 إنستا باي", f"dm:instapay:{amount:.0f}")],
+        [btn("🪙 USDT (TRC20)", f"dm:usdt:{amount:.0f}")],
+        [btn("🏦 تحويل بنكي", f"dm:bank:{amount:.0f}")],
+        [btn("⬅️ رجوع", "t:dep")],
+    ]
+
+
+def view_dep_confirm(method, amount):
+    m = METHODS[method]
+    text = (
+        f"💰 تعبئة رصيد {money(amount)}\n\n"
+        f"الطريقة: {m['name']}\n"
+        f"البيانات: <code>{m['number']}</code>\n\n"
+        "حوّل المبلغ ثم اضغط تأكيد. التحويلات بتتأكد في أقل من دقيقة."
+    )
+    return text + FOOT, [
+        [btn("✅ تم التحويل", f"dok:{method}:{amount:.0f}")],
+        [btn("⬅️ رجوع", "t:dep")],
+    ]
+
+
+def view_tx(uid, page):
     per = 8
     rows = q(
         "SELECT * FROM txs WHERE user_id=? ORDER BY ts DESC LIMIT ? OFFSET ?",
-        (user_id, per + 1, page * per),
+        (uid, per + 1, page * per),
     )
-    icons = {
-        "deposit": "📥",
-        "withdraw": "📤",
-        "invest": "📈",
-        "profit": "💵",
-        "mature": "🏁",
-        "trade": "🪙",
-        "bonus": "🎁",
-        "checkin": "✅",
-        "ref": "👥",
-    }
-    text = "📜 <b>سجل العمليات</b>\n\n"
+    icons = {"deposit": "📥", "withdraw": "📤", "vip": "👑", "task": "✅", "ref": "👥", "wheel": "🎡", "bonus": "🎁"}
+    text = "📊 السجلات المالية\n\n"
     if not rows:
         text += "مفيش عمليات لسه."
     for r in rows[:per]:
-        ic = icons.get(r["kind"], "•")
-        text += f"{ic} {r['note']}\n   <b>{money(r['amount'])}</b> · {dstr(r['ts'])}\n"
+        text += f"{icons.get(r['kind'], '•')} {r['note']}\n   <b>{money(r['amount'])}</b> · {dstr(r['ts'])}\n"
     nav = []
     if page > 0:
-        nav.append(("⬅️ الأحدث", f"tx:{page-1}"))
+        nav.append(btn("⬅️ الأحدث", f"t:tx:{page - 1}"))
     if len(rows) > per:
-        nav.append(("الأقدم ➡️", f"tx:{page+1}"))
-    rows_kb = []
-    if nav:
-        rows_kb.append(nav)
-    rows_kb.append([("🏠 القائمة الرئيسية", "m:home")])
-    return text + FOOT, kb(*rows_kb)
+        nav.append(btn("الأقدم ➡️", f"t:tx:{page + 1}"))
+    kb = ([nav] if nav else []) + tabbar("me")
+    return text + FOOT, kb
 
 
-# ---------------------------------------------------------------- money logic
+def view_account(uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    text = (
+        "🧾 حساب\n\n"
+        f"رقم الحساب: <code>{u['account_no']}</code>\n"
+        f"الاسم: {u['first_name'] or '—'}\n"
+        f"المستوى: VIP{u['vip']}\n"
+        f"كود الإحالة: <code>{u['ref_code']}</code>\n"
+        f"تاريخ الانضمام: {dstr(u['joined'])}\n"
+        f"إجمالي الأرباح: {money(u['total_profit'])}\n"
+        f"إجمالي السحب: {money(u['total_withdraw'])}"
+    )
+    return text + FOOT, tabbar("me")
 
 
-def accrue_all():
-    """Credit running profit for every active investment."""
-    rows = q("SELECT * FROM investments WHERE status='active'")
-    now = time.time()
-    for inv in rows:
-        last = float(inv["last_accrual"] or inv["started"])
-        elapsed = max(0.0, now - last)
-        if elapsed < 1:
-            continue
-        per_sec = float(inv["amount"]) * float(inv["rate"]) / 86400.0
-        gain = per_sec * elapsed
-        cap = float(inv["amount"]) * float(inv["rate"]) * int(inv["days"])
-        remaining = cap - float(inv["accrued"])
-        gain = min(gain, max(0.0, remaining))
-        if gain > 0:
-            x("UPDATE investments SET accrued = accrued + ?, last_accrual=? WHERE id=?", (gain, now, inv["id"]))
-            add_balance(inv["user_id"], gain)
-            x("UPDATE users SET total_profit = total_profit + ? WHERE user_id=?", (gain, inv["user_id"]))
-        if now >= float(inv["ends"]):
-            x("UPDATE investments SET status='done' WHERE id=?", (inv["id"],))
-            add_balance(inv["user_id"], float(inv["amount"]))
-            add_tx(inv["user_id"], "mature", float(inv["amount"]), f"إغلاق خطة {PLANS.get(inv['plan'],{}).get('name', inv['plan'])} + رأس المال")
-            send(
-                inv["user_id"],
-                f"🏁 <b>خطة {PLANS.get(inv['plan'],{}).get('name', inv['plan'])} خلصت</b>\n\n"
-                f"رأس المال {money(inv['amount'])} رجع لمحفظتك.\n"
-                f"إجمالي أرباح الخطة: {money(inv['accrued'])}" + FOOT,
-                kb([("💼 محفظتي", "m:wallet")]),
-            )
-
-
-def accrue_thread():
-    while True:
-        try:
-            accrue_all()
-        except Exception:
-            traceback.print_exc()
-        time.sleep(30)
-
-
-def market_thread():
-    while True:
-        try:
-            now = time.time()
-            for sym, a in ASSETS.items():
-                p = price_of(sym)
-                drift = random.gauss(0, a["vol"])
-                p = max(0.01, p * (1 + drift))
-                x("UPDATE prices SET price=?, updated=? WHERE symbol=?", (p, now, sym))
-                x("INSERT INTO hist(symbol, price, ts) VALUES(?,?,?)", (sym, p, now))
-            x("DELETE FROM hist WHERE id NOT IN (SELECT id FROM hist ORDER BY ts DESC LIMIT 400)")
-        except Exception:
-            traceback.print_exc()
-        time.sleep(20)
+def view_passwd():
+    text = (
+        "🔒 تغيير كلمة المرور\n\n"
+        "الحساب هنا مربوط بتليجرام، فمفيش كلمة مرور حقيقية تتغير.\n"
+        "الشاشة موجودة بنفس شكل المنصة، والبيانات كلها افتراضية."
+    )
+    return text + FOOT, [[btn("⬅️ رجوع", "t:me")]]
 
 
 # ---------------------------------------------------------------- flows
+
+
+def do_deposit(chat_id, uid, method, amount):
+    add_balance(uid, amount)
+    x("UPDATE users SET recharge = recharge + ? WHERE user_id=?", (amount, uid))
+    add_tx(uid, "deposit", amount, f"تعبئة رصيد عبر {METHODS[method]['name']}")
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    ref = u["referred_by"]
+    if ref:
+        prev = one("SELECT COUNT(*) AS c FROM txs WHERE user_id=? AND kind='ref'", (uid,))["c"]
+        if not prev:
+            bonus = round(amount * 0.10, 2)
+            add_balance(ref, bonus)
+            add_tx(ref, "ref", bonus, "عمولة إحالة 10%")
+            x("UPDATE users SET ref_count = ref_count + 1 WHERE user_id=?", (ref,))
+            send(ref, f"👥 عضو من فريقك عبّى رصيد. اتضاف لك {money(bonus)}." + FOOT)
+    send(
+        chat_id,
+        f"✅ <b>تم تأكيد التعبئة</b>\n\nالمبلغ: <b>{money(amount)}</b>\n"
+        f"الطريقة: {METHODS[method]['name']}\n"
+        f"رقم العملية: #{int(time.time()) % 1000000}\n\n"
+        f"رصيدك الحالي: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (uid,))['balance'])}</b>"
+        + FOOT,
+        [[btn("💰 تعبئة رصيد", "t:dep"), btn("👑 كبار الشخصيات", "t:vip")]] + tabbar("me"),
+    )
+
+
+def do_withdraw(chat_id, uid, amount):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    if amount < 10:
+        send(chat_id, f"الحد الأدنى للسحب {money(10)}" + FOOT)
+        return
+    if amount > float(u["balance"]):
+        send(chat_id, f"الرصيد غير كافي. المتاح: {money(u['balance'])}" + FOOT)
+        return
+    add_balance(uid, -amount)
+    x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (amount, uid))
+    add_tx(uid, "withdraw", -amount, "سحب — قيد المراجعة")
+    send(chat_id, f"⏳ <b>طلب سحب {money(amount)}</b>\n\nتحت المراجعة، هيتم التأكيد خلال دقائق." + FOOT)
+
+    def approve():
+        time.sleep(8)
+        add_tx(uid, "withdraw", 0, "سحب — تم التحويل")
+        send(
+            chat_id,
+            f"✅ <b>تم تحويل {money(amount)}</b>\n\nرقم العملية: #{int(time.time()) % 1000000}" + FOOT,
+            tabbar("me"),
+        )
+
+    threading.Thread(target=approve, daemon=True).start()
+
+
+def do_buy_vip(chat_id, uid, lvl):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    v = vip_info(lvl)
+    if u["vip"] >= lvl:
+        send(chat_id, f"VIP{lvl} مفعّل عندك بالفعل." + FOOT)
+        return
+    if lvl != u["vip"] + 1:
+        send(chat_id, f"لازم تفتح VIP{u['vip'] + 1} الأول." + FOOT)
+        return
+    if float(u["balance"]) < v["price"]:
+        send(
+            chat_id,
+            f"الرصيد غير كافي لفتح VIP{lvl}.\nالمطلوب: <b>{money(v['price'])}</b>\n"
+            f"المتاح: {money(u['balance'])}" + FOOT,
+            [[btn("💰 تعبئة رصيد", "t:dep")]] + tabbar("vip"),
+        )
+        return
+    add_balance(uid, -v["price"])
+    x("UPDATE users SET vip=? WHERE user_id=?", (lvl, uid))
+    x("INSERT INTO vip_log(user_id, vip, price, ts) VALUES(?,?,?,?)", (uid, lvl, v["price"], time.time()))
+    add_tx(uid, "vip", -v["price"], f"فتح مستوى VIP{lvl}")
+    send(
+        chat_id,
+        f"👑 <b>تم فتح VIP{lvl}</b>\n\n"
+        f"مهام يومية: {v['tasks']}\nدخل يومي: <b>{money(v['daily'])}</b>\n"
+        f"إجمالي الربح: {money(v['total'])} USDT" + FOOT,
+        [[btn("📋 ابدأ المهام", "t:task")]] + tabbar("vip"),
+    )
+
+
+def do_task_complete(chat_id, uid, task_id):
+    row = one("SELECT * FROM tasks WHERE id=? AND user_id=? AND status='progress'", (task_id, uid))
+    if not row:
+        send(chat_id, "المهمة دي مكتملة أو مش موجودة." + FOOT, tabbar("task"))
+        return
+    x("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
+    x("UPDATE users SET tasks_done = tasks_done + 1, total_profit = total_profit + ? WHERE user_id=?",
+      (row["income"], uid))
+    add_balance(uid, row["income"])
+    add_tx(uid, "task", row["income"], "عمولة إتمام مهمة")
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    send(
+        chat_id,
+        f"✅ <b>تمت المهمة</b>\n\nالدخل: <b>{money(row['income'])}</b>\n"
+        f"رصيدك: <b>{money(u['balance'])}</b>" + FOOT,
+        [[btn("📋 مهمة", "t:task")]] + tabbar("task"),
+    )
+
+
+def do_spin(chat_id, uid):
+    u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    if float(u["wheel_ts"] or 0) + 6 * 3600 > time.time():
+        send(chat_id, "العجلة مش متاحة دلوقتي. استنى إعادة التعيين." + FOOT, tabbar("home"))
+        return
+    prizes = [0.55, 1.55, 5.5, 55.0, 555.0, 5500.0, 15500.0, 35500.0]
+    weights = [30, 25, 20, 12, 7, 4, 1.5, 0.5]
+    prize = random.choices(prizes, weights=weights, k=1)[0]
+    api("sendDice", chat_id=chat_id, emoji="🎰")
+    time.sleep(4)
+    x("UPDATE users SET wheel_ts=? WHERE user_id=?", (time.time(), uid))
+    add_balance(uid, prize)
+    add_tx(uid, "wheel", prize, "جائزة عجلة الحظ")
+    send(
+        chat_id,
+        f"🎡 <b>مبروك!</b>\n\nكسبت <b>{money(prize)}</b> (محاكاة).\n"
+        f"رصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (uid,))['balance'])}</b>"
+        + FOOT,
+        [[btn("🎡 عجلة الحظ", "t:wheel")]] + tabbar("home"),
+    )
+
+
+# ---------------------------------------------------------------- router
 
 states = {}
 
@@ -614,393 +754,169 @@ states = {}
 def handle_message(msg):
     chat_id = msg["chat"]["id"]
     frm = msg.get("from", {})
-    user_id = frm.get("id")
-    if not user_id:
+    uid = frm.get("id")
+    if not uid:
         return
     text = (msg.get("text") or "").strip()
-    get_user(user_id, frm.get("username"), frm.get("first_name"))
+    u = get_user(uid, frm.get("username"), frm.get("first_name"))
 
     if text.startswith("/start"):
         parts = text.split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_"):
-            try:
-                ref = int(parts[1][4:])
-            except ValueError:
-                ref = 0
-            u = one("SELECT referred_by, total_deposit FROM users WHERE user_id=?", (user_id,))
-            if ref and ref != user_id and u and not u["referred_by"]:
-                x("UPDATE users SET referred_by=? WHERE user_id=?", (ref, user_id))
-        states.pop(chat_id, None)
-        send(chat_id, *home_view())
+            code = parts[1][4:]
+            ref = one("SELECT user_id FROM users WHERE ref_code=?", (code,))
+            if ref and ref["user_id"] != uid and not u["referred_by"]:
+                x("UPDATE users SET referred_by=? WHERE user_id=?", (ref["user_id"], uid))
+        if not u["seen_announce"]:
+            x("UPDATE users SET seen_announce=1 WHERE user_id=?", (uid,))
+            send(chat_id, *view_announce(1))
+        else:
+            send(chat_id, *view_home(uid))
         return
 
     if text.startswith("/admin"):
-        admin_panel(chat_id, user_id)
-        return
-
-    if text in ("/wallet", "/balance"):
-        send(chat_id, *wallet_view(user_id))
-        return
-    if text in ("/market", "/price"):
-        send(chat_id, *market_view())
-        return
-    if text in ("/plans", "/invest"):
-        send(chat_id, *plans_view())
-        return
-    if text in ("/help", "/about"):
-        send(chat_id, *about_view())
+        admin_panel(chat_id, uid)
         return
 
     st = states.get(chat_id)
-    if st and st.get("action") == "wd_amount":
-        try:
-            amount = float(text.replace(",", "").replace("،", ""))
-        except ValueError:
-            send(chat_id, "اكتب المبلغ بالأرقام بس، مثال: 5000" + FOOT)
+    if st:
+        action = st.get("action")
+        if action == "wd":
+            states.pop(chat_id, None)
+            try:
+                do_withdraw(chat_id, uid, float(text.replace(",", "")))
+            except ValueError:
+                send(chat_id, "اكتب المبلغ بالأرقام." + FOOT)
             return
-        states.pop(chat_id, None)
-        do_withdraw(chat_id, user_id, amount)
-        return
+        if action == "dep":
+            states.pop(chat_id, None)
+            try:
+                amt = float(text.replace(",", ""))
+            except ValueError:
+                send(chat_id, "اكتب المبلغ بالأرقام." + FOOT)
+                return
+            send(chat_id, *view_dep_methods(amt))
+            return
 
-    if st and st.get("action") == "dep_amount":
-        try:
-            amount = float(text.replace(",", "").replace("،", ""))
-        except ValueError:
-            send(chat_id, "اكتب المبلغ بالأرقام بس، مثال: 5000" + FOOT)
-            return
-        states.pop(chat_id, None)
-        if amount < 10:
-            send(chat_id, f"أقل مبلغ للإيداع {money(10)}" + FOOT)
-            return
-        send(chat_id, *dep_methods(amount))
-        return
-
-    if st and st.get("action", "").startswith("invest:"):
-        plan = st["action"].split(":", 1)[1]
-        try:
-            amount = float(text.replace(",", "").replace("،", ""))
-        except ValueError:
-            send(chat_id, "اكتب المبلغ بالأرقام بس، مثال: 5000" + FOOT)
-            return
-        states.pop(chat_id, None)
-        do_invest(chat_id, user_id, plan, amount)
-        return
-
-    if st and st.get("action", "").startswith("buy:"):
-        sym = st["action"].split(":", 1)[1]
-        try:
-            amount = float(text.replace(",", "").replace("،", ""))
-        except ValueError:
-            send(chat_id, "اكتب المبلغ بالأرقام بس، مثال: 5000" + FOOT)
-            return
-        states.pop(chat_id, None)
-        do_buy(chat_id, user_id, sym, amount)
-        return
-
-    if st and st.get("action", "").startswith("sell:"):
-        sym = st["action"].split(":", 1)[1]
-        try:
-            qty = float(text.replace(",", ""))
-        except ValueError:
-            send(chat_id, "اكتب الكمية بالأرقام بس." + FOOT)
-            return
-        states.pop(chat_id, None)
-        do_sell(chat_id, user_id, sym, qty)
-        return
-
-    send(chat_id, *home_view())
+    send(chat_id, *view_home(uid))
 
 
 def handle_cb(cb):
-    cq_id = cb["id"]
+    api("answerCallbackQuery", callback_query_id=cb["id"])
     data = cb.get("data") or ""
     msg = cb.get("message") or {}
     chat_id = msg.get("chat", {}).get("id")
-    message_id = msg.get("message_id")
+    mid = msg.get("message_id")
     frm = cb.get("from", {})
-    user_id = frm.get("id")
-    get_user(user_id, frm.get("username"), frm.get("first_name"))
-    api("answerCallbackQuery", callback_query_id=cq_id)
+    uid = frm.get("id")
+    get_user(uid, frm.get("username"), frm.get("first_name"))
 
     def show(view):
         text, keyboard = view
-        edit(chat_id, message_id, text, keyboard)
+        edit(chat_id, mid, text, keyboard)
 
-    if data == "m:home":
+    if data == "noop":
+        return
+    if data == "a:1":
+        show(view_announce(1))
+    elif data == "a:2":
+        show(view_announce(2))
+    elif data == "a:close":
         states.pop(chat_id, None)
-        show(home_view())
-    elif data == "m:wallet":
-        show(wallet_view(user_id))
-    elif data == "m:plans":
-        show(plans_view())
-    elif data == "m:market":
-        show(market_view())
-    elif data == "m:pay":
-        show(pay_view())
-    elif data == "m:about":
-        show(about_view())
-    elif data == "m:checkin":
-        do_checkin(chat_id, user_id)
-    elif data == "m:ref":
-        me = api("getMe")
-        bot_username = (me.get("result") or {}).get("username", "") if me.get("ok") else ""
-        show(ref_view(user_id, bot_username))
-    elif data.startswith("m:tx"):
-        show(tx_view(user_id, int(data.split(":")[2])))
-    elif data.startswith("plan:"):
-        plan = data.split(":", 1)[1]
-        p = PLANS[plan]
-        u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-        text = (
-            f"{p['icon']} <b>خطة {p['name']}</b>\n\n"
-            f"العائد اليومي: <b>{p['rate']*100:.1f}%</b>\n"
-            f"المدة: {p['days']} يوم\n"
-            f"إجمالي العائد: {p['rate']*p['days']*100:.0f}%\n"
-            f"الحد الأدنى: {money(p['min'])} · الأقصى: {money(p['max'])}\n\n"
-            f"رصيدك المتاح: <b>{money(u['balance'])}</b>\n\n"
-            "اكتب مبلغ الاستثمار:"
-        )
-        states[chat_id] = {"action": f"invest:{plan}"}
-        send(chat_id, text + FOOT, kb([("⬅️ رجوع", "m:plans")]))
-    elif data.startswith("asset:"):
-        show(asset_view(data.split(":", 1)[1]))
-    elif data.startswith("buy:"):
-        sym = data.split(":", 1)[1]
-        u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-        states[chat_id] = {"action": f"buy:{sym}"}
+        show(view_home(uid))
+    elif data == "t:home":
+        states.pop(chat_id, None)
+        show(view_home(uid))
+    elif data == "t:act":
+        show(view_act(uid))
+    elif data == "t:task":
+        show(view_task(uid, "progress"))
+    elif data == "tk:progress":
+        show(view_task(uid, "progress"))
+    elif data == "tk:done":
+        show(view_task(uid, "done"))
+    elif data == "t:team":
+        show(view_team(uid))
+    elif data == "t:vip":
+        show(view_vip(uid))
+    elif data == "t:me":
+        show(view_me(uid))
+    elif data == "t:company":
+        show(view_company())
+    elif data == "t:members":
+        show(view_members(uid))
+    elif data == "t:wheel":
+        show(view_wheel(uid))
+    elif data == "t:account":
+        show(view_account(uid))
+    elif data == "t:passwd":
+        show(view_passwd())
+    elif data == "t:dep":
+        show(view_dep(uid))
+    elif data == "t:wd":
+        u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+        states[chat_id] = {"action": "wd"}
         send(
             chat_id,
-            f"🟢 <b>شراء {sym}</b>\n\nالسعر: {price_of(sym):,.{ASSETS[sym]['dec']}f} {CUR}\n"
-            f"رصيدك: <b>{money(u['balance'])}</b>\n\nاكتب المبلغ اللي عايز تشتري بيه:"
+            f"💸 ينسحب\n\nالرصيد المتاح: <b>{money(u['balance'])}</b>\n"
+            "الحد الأدنى: $10\n\nاكتب المبلغ:"
             + FOOT,
-            kb([("⬅️ رجوع", f"asset:{sym}")]),
+            [[btn("⬅️ رجوع", "t:me")]],
         )
-    elif data.startswith("sell:"):
-        sym = data.split(":", 1)[1]
-        h = one("SELECT * FROM holdings WHERE user_id=? AND symbol=?", (user_id, sym))
-        qty = float(h["qty"]) if h else 0.0
-        if qty <= 0:
-            send(chat_id, f"ماعندكش {sym} للبيع." + FOOT)
-            return
-        states[chat_id] = {"action": f"sell:{sym}"}
-        send(
-            chat_id,
-            f"🔴 <b>بيع {sym}</b>\n\nعندك: {qty:.8f} {sym}\n"
-            f"القيمة: {money(qty*price_of(sym))}\n\nاكتب الكمية اللي عايز تبيعها:"
-            + FOOT,
-            kb([("⬅️ رجوع", f"asset:{sym}")]),
-        )
-    elif data == "dep:menu":
-        states.pop(chat_id, None)
-        show(dep_menu())
-    elif data.startswith("dep:"):
-        val = data.split(":", 1)[1]
+    elif data.startswith("t:tx:"):
+        show(view_tx(uid, int(data.split(":")[2])))
+    elif data.startswith("v:"):
+        show(view_vip_detail(uid, int(data.split(":")[1])))
+    elif data.startswith("vbuy:"):
+        do_buy_vip(chat_id, uid, int(data.split(":")[1]))
+    elif data.startswith("tkdone:"):
+        do_task_complete(chat_id, uid, int(data.split(":")[1]))
+    elif data == "spin":
+        do_spin(chat_id, uid)
+    elif data.startswith("d:"):
+        val = data.split(":")[1]
         if val == "other":
-            states[chat_id] = {"action": "dep_amount"}
-            send(chat_id, "اكتب مبلغ الإيداع:" + FOOT)
+            states[chat_id] = {"action": "dep"}
+            send(chat_id, "اكتب مبلغ التعبئة:" + FOOT, [[btn("⬅️ رجوع", "t:dep")]])
         else:
-            show(dep_methods(float(val)))
-    elif data.startswith("depm:"):
+            show(view_dep_methods(float(val)))
+    elif data.startswith("dm:"):
         _, method, amount = data.split(":")
-        show(dep_confirm(method, float(amount)))
-    elif data.startswith("depok:"):
+        show(view_dep_confirm(method, float(amount)))
+    elif data.startswith("dok:"):
         _, method, amount = data.split(":")
-        do_deposit(chat_id, user_id, method, float(amount))
-    elif data == "wd:menu":
-        show(wd_menu(user_id))
-        states[chat_id] = {"action": "wd_amount"}
+        do_deposit(chat_id, uid, method, float(amount))
+    elif data == "copy:link":
+        me = api("getMe")
+        uname = (me.get("result") or {}).get("username", "") if me.get("ok") else ""
+        u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+        send(chat_id, f"<code>https://t.me/{uname}?start=ref_{u['ref_code']}</code>", [[btn("⬅️ رجوع", "t:team")]])
     else:
-        show(home_view())
+        show(view_home(uid))
 
 
-def do_deposit(chat_id, user_id, method, amount):
-    add_balance(user_id, amount)
-    x("UPDATE users SET total_deposit = total_deposit + ? WHERE user_id=?", (amount, user_id))
-    add_tx(user_id, "deposit", amount, f"إيداع عبر {METHODS[method]['name']}")
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    ref = u["referred_by"]
-    if ref and float(u["total_deposit"]) >= 1000 and amount >= 1000:
-        prev = one("SELECT COUNT(*) AS c FROM txs WHERE user_id=? AND kind='ref'", (user_id,))["c"]
-        if not prev:
-            add_balance(ref, REF_BONUS)
-            add_tx(ref, "ref", REF_BONUS, "مكافأة إحالة")
-            x("UPDATE users SET ref_count = ref_count + 1 WHERE user_id=?", (ref,))
-            add_balance(user_id, REF_BONUS)
-            add_tx(user_id, "ref", REF_BONUS, "مكافأة إحالة ترحيبية")
-            send(ref, f"🎁 إحالة جديدة! اتضاف لك {money(REF_BONUS)}." + FOOT)
-    send(
-        chat_id,
-        f"✅ <b>تم تأكيد الإيداع</b>\n\nالمبلغ: <b>{money(amount)}</b>\n"
-        f"الطريقة: {METHODS[method]['name']}\n"
-        f"رقم العملية: #{int(time.time()) % 1000000}\n\n"
-        f"رصيدك الحالي: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (user_id,))['balance'])}</b>"
-        + FOOT,
-        kb([("💼 محفظتي", "m:wallet"), ("📈 استثمر", "m:plans")]),
-    )
-
-
-def do_withdraw(chat_id, user_id, amount):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    if amount < 20:
-        send(chat_id, f"الحد الأدنى للسحب {money(20)}" + FOOT)
-        return
-    if amount > float(u["balance"]):
-        send(chat_id, f"الرصيد غير كافي. المتاح: {money(u['balance'])}" + FOOT)
-        return
-    add_balance(user_id, -amount)
-    x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (amount, user_id))
-    add_tx(user_id, "withdraw", -amount, "سحب — قيد المراجعة")
-    send(
-        chat_id,
-        f"⏳ <b>طلب سحب {money(amount)}</b>\n\nطلبك تحت المراجعة، هيتم التأكيد خلال دقائق."
-        + FOOT,
-    )
-
-    def approve():
-        time.sleep(8)
-        add_tx(user_id, "withdraw", 0, "سحب — تم التحويل")
-        send(
-            chat_id,
-            f"✅ <b>تم تحويل {money(amount)}</b>\n\nرقم العملية: #{int(time.time()) % 1000000}"
-            + FOOT,
-            kb([("💼 محفظتي", "m:wallet")]),
-        )
-
-    threading.Thread(target=approve, daemon=True).start()
-
-
-def do_invest(chat_id, user_id, plan, amount):
-    p = PLANS[plan]
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    if amount < p["min"]:
-        send(chat_id, f"الحد الأدنى لخطة {p['name']} هو {money(p['min'])}" + FOOT)
-        return
-    if amount > p["max"]:
-        send(chat_id, f"الحد الأقصى لخطة {p['name']} هو {money(p['max'])}" + FOOT)
-        return
-    if amount > float(u["balance"]):
-        send(chat_id, f"الرصيد غير كافي. المتاح: {money(u['balance'])}" + FOOT)
-        return
-    now = time.time()
-    ends = now + p["days"] * 86400
-    add_balance(user_id, -amount)
-    x(
-        "INSERT INTO investments(user_id, plan, amount, rate, days, started, ends, last_accrual, accrued, status)"
-        " VALUES(?,?,?,?,?,?,?,?,0,'active')",
-        (user_id, plan, amount, p["rate"], p["days"], now, ends, now),
-    )
-    add_tx(user_id, "invest", -amount, f"استثمار في خطة {p['name']}")
-    profit = amount * p["rate"] * p["days"]
-    send(
-        chat_id,
-        f"✅ <b>تم تفعيل خطة {p['name']}</b>\n\n"
-        f"المبلغ: <b>{money(amount)}</b>\n"
-        f"العائد اليومي: {money(amount * p['rate'])}\n"
-        f"إجمالي الأرباح المتوقعة: <b>{money(profit)}</b>\n"
-        f"تاريخ الإغلاق: {dstr(ends)}\n\n"
-        "الأرباح بتتضاف لمحفظتك كل لحظة، ورأس المال بيرجع في نهاية المدة."
-        + FOOT,
-        kb([("💼 محفظتي", "m:wallet")]),
-    )
-
-
-def do_buy(chat_id, user_id, sym, amount):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    if amount < 10:
-        send(chat_id, f"الحد الأدنى للشراء {money(10)}" + FOOT)
-        return
-    if amount > float(u["balance"]):
-        send(chat_id, f"الرصيد غير كافي. المتاح: {money(u['balance'])}" + FOOT)
-        return
-    price = price_of(sym)
-    fee = amount * FEE
-    qty = (amount - fee) / price
-    add_balance(user_id, -amount)
-    h = one("SELECT * FROM holdings WHERE user_id=? AND symbol=?", (user_id, sym))
-    if h:
-        x(
-            "UPDATE holdings SET qty = qty + ?, cost = cost + ? WHERE user_id=? AND symbol=?",
-            (qty, amount, user_id, sym),
-        )
-    else:
-        x(
-            "INSERT INTO holdings(user_id, symbol, qty, cost) VALUES(?,?,?,?)",
-            (user_id, sym, qty, amount),
-        )
-    add_tx(user_id, "trade", -amount, f"شراء {sym} بسعر {price:,.{ASSETS[sym]['dec']}f}")
-    send(
-        chat_id,
-        f"🟢 <b>تم الشراء</b>\n\n{sym}: <b>{qty:.8f}</b>\n"
-        f"السعر: {price:,.{ASSETS[sym]['dec']}f} {CUR}\n"
-        f"العمولة: {money(fee)}\n\nرصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (user_id,))['balance'])}</b>"
-        + FOOT,
-        kb([("📊 السوق", "m:market"), ("💼 محفظتي", "m:wallet")]),
-    )
-
-
-def do_sell(chat_id, user_id, sym, qty):
-    h = one("SELECT * FROM holdings WHERE user_id=? AND symbol=?", (user_id, sym))
-    if not h or float(h["qty"]) <= 0:
-        send(chat_id, f"ماعندكش {sym} للبيع." + FOOT)
-        return
-    qty = min(qty, float(h["qty"]))
-    price = price_of(sym)
-    gross = qty * price
-    fee = gross * FEE
-    net = gross - fee
-    x("UPDATE holdings SET qty = qty - ? WHERE user_id=? AND symbol=?", (qty, user_id, sym))
-    add_balance(user_id, net)
-    add_tx(user_id, "trade", net, f"بيع {sym} بسعر {price:,.{ASSETS[sym]['dec']}f}")
-    send(
-        chat_id,
-        f"🔴 <b>تم البيع</b>\n\n{sym}: {qty:.8f}\n"
-        f"الصافي: <b>{money(net)}</b>\n\nرصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (user_id,))['balance'])}</b>"
-        + FOOT,
-        kb([("📊 السوق", "m:market")]),
-    )
-
-
-def do_checkin(chat_id, user_id):
-    u = one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    if u["last_checkin"] == today():
-        send(chat_id, "✅ سجلت حضورك النهاردة خلاص. تعال بكرة." + FOOT)
-        return
-    x("UPDATE users SET last_checkin=? WHERE user_id=?", (today(), user_id))
-    add_balance(user_id, CHECKIN_BONUS)
-    add_tx(user_id, "checkin", CHECKIN_BONUS, "مكافأة الحضور اليومي")
-    send(
-        chat_id,
-        f"✅ <b>تم تسجيل الحضور</b>\n\nاتضاف لك <b>{money(CHECKIN_BONUS)}</b>.\n"
-        f"رصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (user_id,))['balance'])}</b>"
-        + FOOT,
-        kb([("🏠 القائمة الرئيسية", "m:home")]),
-    )
-
-
-def admin_panel(chat_id, user_id):
-    if ADMIN_ID and user_id != ADMIN_ID:
+def admin_panel(chat_id, uid):
+    if ADMIN_ID and uid != ADMIN_ID:
         send(chat_id, "الأمر ده للمشرف بس.")
         return
     users = one("SELECT COUNT(*) AS c FROM users")["c"]
     bal = one("SELECT COALESCE(SUM(balance),0) AS s FROM users")["s"]
-    inv = one("SELECT COALESCE(SUM(amount),0) AS s FROM investments WHERE status='active'")["s"]
-    dep = one("SELECT COALESCE(SUM(total_deposit),0) AS s FROM users")["s"]
+    rec = one("SELECT COALESCE(SUM(recharge),0) AS s FROM users")["s"]
     text = (
         "🛠 <b>لوحة المشرف</b>\n\n"
         f"👥 المستخدمين: {users}\n"
         f"💰 إجمالي الأرصدة: {money(bal)}\n"
-        f"📈 إجمالي المستثمر: {money(inv)}\n"
-        f"📥 إجمالي الإيداعات: {money(dep)}"
+        f"📥 إجمالي التعبئة: {money(rec)}"
     )
     send(chat_id, text + FOOT)
 
 
-# ---------------------------------------------------------------- health + main
+# ---------------------------------------------------------------- health / main
 
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"Nile Invest simulation bot: ok\n"
+        body = b"nile-invest simulation bot: ok\n"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1016,28 +932,16 @@ class Health(BaseHTTPRequestHandler):
         pass
 
 
-def start_health():
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Health)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-
-
 def set_profile():
     try:
         api("setMyCommands", commands=[
             {"command": "start", "description": "ابدأ من هنا"},
-            {"command": "wallet", "description": "محفظتي"},
-            {"command": "plans", "description": "خطط الاستثمار"},
-            {"command": "market", "description": "السوق المباشر"},
-            {"command": "about", "description": "عن المنصة"},
+            {"command": "admin", "description": "لوحة المشرف"},
         ])
-        api(
-            "setMyDescription",
-            description="منصة استثمار تجريبية (محاكاة). كل الأرصدة والأرباح افتراضية ولا يتم استخدام أموال حقيقية.",
-        )
-        api(
-            "setMyShortDescription",
-            short_description="منصة استثمار تجريبية — محاكاة فقط، بدون أموال حقيقية.",
-        )
+        api("setMyDescription",
+            description="منصة مهام تجارة إلكترونية — نسخة محاكاة. كل الأرصدة والأرباح افتراضية ولا توجد أموال حقيقية.")
+        api("setMyShortDescription",
+            short_description="منصة مهام — محاكاة فقط، بدون أموال حقيقية.")
     except Exception:
         traceback.print_exc()
 
@@ -1050,14 +954,11 @@ def handle_update(u):
 
 
 def main():
-    if not TOKEN:
-        print("BOT_TOKEN missing", flush=True)
     init_db()
-    start_health()
-    threading.Thread(target=market_thread, daemon=True).start()
-    threading.Thread(target=accrue_thread, daemon=True).start()
-    threading.Thread(target=set_profile, daemon=True).start()
-    print("polling started", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Health).serve_forever()
+
+
+def poll_loop():
     offset = None
     while True:
         try:
@@ -1080,4 +981,8 @@ def main():
 
 
 if __name__ == "__main__":
+    init_db()
+    threading.Thread(target=set_profile, daemon=True).start()
+    threading.Thread(target=poll_loop, daemon=True).start()
+    print("nile invest simulation bot up", flush=True)
     main()
