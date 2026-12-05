@@ -11,6 +11,7 @@ Standard library only.
 import json
 import os
 import random
+import re
 import sqlite3
 import string
 import threading
@@ -956,18 +957,24 @@ def handle_update(u):
 
 
 def _token_candidates():
-    cands = []
+    raw = []
     env = (os.environ.get("BOT_TOKEN") or "").strip()
     if env:
-        cands.append(env)
+        raw.append(env)
     for path in ("/etc/secrets/bottoken", "bottoken", "/opt/render/project/src/bottoken"):
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 val = fh.read().strip()
             if val:
-                cands.append(val)
+                raw.append(val)
         except Exception:
             continue
+    cands = []
+    for val in raw:
+        cands.append(val)
+        m = re.search(r"(\d{5,12}:[A-Za-z0-9_-]{35})", val)
+        if m and m.group(1) not in cands:
+            cands.append(m.group(1))
     return cands
 
 
