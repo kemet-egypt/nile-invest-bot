@@ -941,6 +941,25 @@ def send_usdt(to, amount):
     return rpc_call("eth_sendRawTransaction", ["0x" + raw.hex()])
 
 
+def pay_referral(uid, amount):
+    """10% of an approved deposit goes to the direct referrer (one level)."""
+    try:
+        u = one("SELECT referred_by FROM users WHERE user_id=?", (uid,))
+        ref = u["referred_by"] if u else None
+        if not ref:
+            return 0.0
+        bonus = round(float(amount) * 0.10, 2)
+        if bonus <= 0:
+            return 0.0
+        add_balance(ref, bonus)
+        add_tx(ref, "ref", bonus, "عمولة إحالة 10%")
+        notify_user(ref, "عمولة إحالة بقيمة " + money(bonus), "ref", float(bonus), "", "approved")
+        return bonus
+    except Exception:
+        traceback.print_exc()
+        return 0.0
+
+
 def credit_deposit(dep, txhash, net=None):
     cur = x("UPDATE deposits SET status='approved', txid=?, decided=? WHERE id=? AND status='pending'",
             (txhash, time.time(), dep["id"]))
@@ -949,6 +968,7 @@ def credit_deposit(dep, txhash, net=None):
     add_balance(dep["user_id"], dep["amount"])
     x("UPDATE users SET recharge = recharge + ? WHERE user_id=?", (dep["amount"], dep["user_id"]))
     add_tx(dep["user_id"], "deposit", dep["amount"], "تعبئة تلقائية #%s" % dep["id"])
+    pay_referral(dep["user_id"], dep["amount"])
     notify_user(dep["user_id"], "تم الإيداع بنجاح بقيمة " + money(dep["amount"]), "dep",
                 float(dep["amount"]), txhash, "approved")
     notify_admins("\u2705 <b>إيداع تلقائي</b>\n\U0001F464 <code>%s</code>\n\U0001F4B0 %s\n\U0001F517 %s"
@@ -1174,6 +1194,7 @@ def handle_message(msg):
             ref = one("SELECT user_id FROM users WHERE ref_code=?", (code,))
             if ref and ref["user_id"] != uid and not u["referred_by"]:
                 x("UPDATE users SET referred_by=? WHERE user_id=?", (ref["user_id"], uid))
+                x("UPDATE users SET ref_count=(SELECT COUNT(*) FROM users WHERE referred_by=?) WHERE user_id=?", (ref["user_id"], ref["user_id"]))
         if not u["seen_announce"]:
             x("UPDATE users SET seen_announce=1 WHERE user_id=?", (uid,))
         start_view(uid)
@@ -1541,15 +1562,7 @@ def admin_decide(chat_id, admin_id, kind, item_id, approve):
             add_balance(r["user_id"], r["amount"])
             x("UPDATE users SET recharge = recharge + ? WHERE user_id=?", (r["amount"], r["user_id"]))
             add_tx(r["user_id"], "deposit", r["amount"], f"تعبئة رصيد معتمدة #{item_id}")
-            ref = u["referred_by"] if u else None
-            if ref:
-                already = one("SELECT COUNT(*) AS c FROM txs WHERE user_id=? AND kind='ref'", (r["user_id"],))["c"]
-                if not already:
-                    bonus = round(float(r["amount"]) * 0.10, 2)
-                    add_balance(ref, bonus)
-                    add_tx(ref, "ref", bonus, "عمولة إحالة 10%")
-                    x("UPDATE users SET ref_count = ref_count + 1 WHERE user_id=?", (ref,))
-                    send(ref, f"👥 عضو من فريقك عبّى رصيد. اتضاف لك {money(bonus)}." + FOOT)
+            pay_referral(r["user_id"], r["amount"])
             notify_user(r["user_id"], "تم الإيداع بنجاح بقيمة " + money(r["amount"]), "dep", float(r["amount"]), r["txid"] or "", "approved")
             send(r["user_id"], f"✅ <b>تمت الموافقة على تعبئة {money(r['amount'])}</b>\nرصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (r['user_id'],))['balance'])}</b>" + FOOT, tabbar("me"))
         else:
