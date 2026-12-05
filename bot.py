@@ -135,6 +135,21 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER, vip INTEGER, price REAL, ts REAL
             );
+            CREATE TABLE IF NOT EXISTS deposits(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, amount REAL, method TEXT,
+                status TEXT DEFAULT 'pending', ts REAL, decided REAL
+            );
+            CREATE TABLE IF NOT EXISTS withdrawals(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER, amount REAL,
+                status TEXT DEFAULT 'pending', ts REAL, decided REAL
+            );
+            CREATE TABLE IF NOT EXISTS admin_log(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL, admin_id INTEGER, action TEXT, target_id INTEGER, amount REAL, note TEXT
+            );
+            CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS tasks(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER, day TEXT, price REAL, income REAL,
@@ -143,6 +158,44 @@ def init_db():
             """
         )
         c.commit()
+        try:
+            c.execute("ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0")
+            c.commit()
+        except Exception:
+            pass
+
+
+def setting(k, default=""):
+    r = one("SELECT v FROM settings WHERE k=?", (k,))
+    return r["v"] if r else default
+
+
+def set_setting(k, v):
+    x("INSERT INTO settings(k, v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+
+
+def admin_ids():
+    ids = set()
+    env = (os.environ.get("ADMIN_IDS") or "").strip()
+    for part in env.replace(" ", ",").split(","):
+        if part.strip().isdigit():
+            ids.add(int(part.strip()))
+    stored = setting("admins", "")
+    for part in stored.split(","):
+        if part.strip().isdigit():
+            ids.add(int(part.strip()))
+    return ids
+
+
+def is_admin(uid):
+    return uid in admin_ids()
+
+
+def alog(admin_id, action, target_id, amount, note):
+    x(
+        "INSERT INTO admin_log(ts, admin_id, action, target_id, amount, note) VALUES(?,?,?,?,?,?)",
+        (time.time(), admin_id, action, target_id, amount, note),
+    )
 
 
 def rnd_code(n=6):
@@ -155,6 +208,7 @@ def get_user(user_id, username=None, first_name=None):
         if username and username != u["username"]:
             x("UPDATE users SET username=? WHERE user_id=?", (username, user_id))
         return one("SELECT * FROM users WHERE user_id=?", (user_id,))
+    print("new user", user_id, username, flush=True)
     acc = "".join(random.choice("0123456789") for _ in range(10))
     x(
         "INSERT INTO users(user_id, username, first_name, account_no, ref_code, joined)"
@@ -628,28 +682,32 @@ def view_passwd():
 # ---------------------------------------------------------------- flows
 
 
+def notify_admins(text, keyboard=None):
+    for aid in admin_ids():
+        send(aid, text, keyboard)
+
+
 def do_deposit(chat_id, uid, method, amount):
-    add_balance(uid, amount)
-    x("UPDATE users SET recharge = recharge + ? WHERE user_id=?", (amount, uid))
-    add_tx(uid, "deposit", amount, f"تعبئة رصيد عبر {METHODS[method]['name']}")
+    cur = x(
+        "INSERT INTO deposits(user_id, amount, method, status, ts) VALUES(?,?,?,'pending',?)",
+        (uid, amount, method, time.time()),
+    )
+    dep_id = cur.lastrowid
     u = one("SELECT * FROM users WHERE user_id=?", (uid,))
-    ref = u["referred_by"]
-    if ref:
-        prev = one("SELECT COUNT(*) AS c FROM txs WHERE user_id=? AND kind='ref'", (uid,))["c"]
-        if not prev:
-            bonus = round(amount * 0.10, 2)
-            add_balance(ref, bonus)
-            add_tx(ref, "ref", bonus, "عمولة إحالة 10%")
-            x("UPDATE users SET ref_count = ref_count + 1 WHERE user_id=?", (ref,))
-            send(ref, f"👥 عضو من فريقك عبّى رصيد. اتضاف لك {money(bonus)}." + FOOT)
+    add_tx(uid, "deposit", 0, f"طلب تعبئة {money(amount)} — قيد المراجعة")
     send(
         chat_id,
-        f"✅ <b>تم تأكيد التعبئة</b>\n\nالمبلغ: <b>{money(amount)}</b>\n"
-        f"الطريقة: {METHODS[method]['name']}\n"
-        f"رقم العملية: #{int(time.time()) % 1000000}\n\n"
-        f"رصيدك الحالي: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (uid,))['balance'])}</b>"
+        f"⏳ <b>طلب تعبئة {money(amount)}</b>\n\nالطريقة: {METHODS[method]['name']}\n"
+        f"رقم الطلب: #{dep_id}\n\nالطلب اتبعت للمراجعة، وهيتم إضافته لرصيدك بعد الموافقة."
         + FOOT,
-        [[btn("💰 تعبئة رصيد", "t:dep"), btn("👑 كبار الشخصيات", "t:vip")]] + tabbar("me"),
+        tabbar("me"),
+    )
+    notify_admins(
+        f"📥 <b>طلب تعبئة جديد</b>\n\n"
+        f"👤 {u['first_name'] or ''} @{u['username'] or '—'}\n"
+        f"🆔 <code>{uid}</code>\n💰 {money(amount)} · {METHODS[method]['name']}\n"
+        f"رقم الطلب: #{dep_id}",
+        [[btn("✅ موافقة", f"aapp:dep:{dep_id}"), btn("❌ رفض", f"arej:dep:{dep_id}")]],
     )
 
 
@@ -661,21 +719,24 @@ def do_withdraw(chat_id, uid, amount):
     if amount > float(u["balance"]):
         send(chat_id, f"الرصيد غير كافي. المتاح: {money(u['balance'])}" + FOOT)
         return
-    add_balance(uid, -amount)
-    x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (amount, uid))
-    add_tx(uid, "withdraw", -amount, "سحب — قيد المراجعة")
-    send(chat_id, f"⏳ <b>طلب سحب {money(amount)}</b>\n\nتحت المراجعة، هيتم التأكيد خلال دقائق." + FOOT)
-
-    def approve():
-        time.sleep(8)
-        add_tx(uid, "withdraw", 0, "سحب — تم التحويل")
-        send(
-            chat_id,
-            f"✅ <b>تم تحويل {money(amount)}</b>\n\nرقم العملية: #{int(time.time()) % 1000000}" + FOOT,
-            tabbar("me"),
-        )
-
-    threading.Thread(target=approve, daemon=True).start()
+    cur = x(
+        "INSERT INTO withdrawals(user_id, amount, status, ts) VALUES(?,?,'pending',?)",
+        (uid, amount, time.time()),
+    )
+    wid = cur.lastrowid
+    add_tx(uid, "withdraw", 0, f"طلب سحب {money(amount)} — قيد المراجعة")
+    send(
+        chat_id,
+        f"⏳ <b>طلب سحب {money(amount)}</b>\n\nرقم الطلب: #{wid}\n\nالطلب تحت المراجعة."
+        + FOOT,
+        tabbar("me"),
+    )
+    notify_admins(
+        f"📤 <b>طلب سحب جديد</b>\n\n"
+        f"👤 {u['first_name'] or ''} @{u['username'] or '—'}\n"
+        f"🆔 <code>{uid}</code>\n💰 {money(amount)}\nرقم الطلب: #{wid}",
+        [[btn("✅ موافقة", f"aapp:wd:{wid}"), btn("❌ رفض", f"arej:wd:{wid}")]],
+    )
 
 
 def do_buy_vip(chat_id, uid, lvl):
@@ -762,6 +823,9 @@ def handle_message(msg):
         return
     text = (msg.get("text") or "").strip()
     u = get_user(uid, frm.get("username"), frm.get("first_name"))
+    if u["blocked"] and not is_admin(uid):
+        send(chat_id, "حسابك موقوف. تواصل مع الدعم.")
+        return
 
     if text.startswith("/start"):
         parts = text.split(maxsplit=1)
@@ -784,6 +848,34 @@ def handle_message(msg):
     st = states.get(chat_id)
     if st:
         action = st.get("action")
+        if action == "adm_amount":
+            try:
+                amt = float(text.replace(",", "").replace("$", ""))
+            except ValueError:
+                send(chat_id, "اكتب رقم صحيح.")
+                return
+            st["amount"] = amt
+            st["action"] = "adm_reason"
+            send(chat_id, "اكتب سبب التعديل (هيتسجل في سجل الإدارة):")
+            return
+        if action == "adm_reason":
+            states.pop(chat_id, None)
+            admin_apply_balance(chat_id, uid, st["target"], st["op"], st["amount"], text[:200])
+            return
+        if action == "adm_find":
+            states.pop(chat_id, None)
+            term = text.strip().lstrip("@")
+            if term.isdigit():
+                found = q("SELECT * FROM users WHERE user_id=?", (int(term),))
+            else:
+                found = q("SELECT * FROM users WHERE username LIKE ? OR first_name LIKE ? LIMIT 10", (f"%{term}%", f"%{term}%"))
+            if not found:
+                send(chat_id, "مفيش نتائج.", [[btn("⬅️ اللوحة", "adm:home")]])
+                return
+            kbrows = [[btn(f"{(r['first_name'] or r['user_id'])[:20]} @{r['username'] or '—'} · VIP{r['vip']}", f"adm:u:{r['user_id']}")] for r in found]
+            kbrows.append([btn("⬅️ اللوحة", "adm:home")])
+            send(chat_id, f"🔎 نتائج البحث ({len(found)}):", kbrows)
+            return
         if action == "wd":
             states.pop(chat_id, None)
             try:
@@ -812,13 +904,59 @@ def handle_cb(cb):
     mid = msg.get("message_id")
     frm = cb.get("from", {})
     uid = frm.get("id")
-    get_user(uid, frm.get("username"), frm.get("first_name"))
+    uu = get_user(uid, frm.get("username"), frm.get("first_name"))
+    if uu["blocked"] and not is_admin(uid):
+        return
 
     def show(view):
         text, keyboard = view
         edit(chat_id, mid, text, keyboard)
 
     if data == "noop":
+        return
+    if data.startswith("adm:") or data.startswith("aapp:") or data.startswith("arej:"):
+        if not is_admin(uid):
+            send(chat_id, "غير مسموح.")
+            return
+        if data == "adm:home":
+            show(view_admin_home())
+        elif data.startswith("adm:users:"):
+            show(view_admin_users(int(data.split(":")[2])))
+        elif data.startswith("adm:u:"):
+            show(view_admin_user(int(data.split(":")[2])))
+        elif data == "adm:dep":
+            show(view_admin_queue("dep"))
+        elif data == "adm:wd":
+            show(view_admin_queue("wd"))
+        elif data == "adm:log":
+            show(view_admin_log())
+        elif data == "adm:find":
+            states[chat_id] = {"action": "adm_find"}
+            send(chat_id, "اكتب يوزر أو ID المستخدم:")
+        elif data.startswith("adm:bal:"):
+            _, _, tid, op = data.split(":")
+            states[chat_id] = {"action": "adm_amount", "target": int(tid), "op": op}
+            send(chat_id, "اكتب المبلغ:")
+        elif data.startswith("adm:vip:"):
+            tid = int(data.split(":")[2])
+            kbrows = [[btn(f"VIP{l}", f"adm:vipset:{tid}:{l}") for l in range(i, min(i + 5, 10))] for i in (0, 5)]
+            kbrows.append([btn("⬅️ المستخدم", f"adm:u:{tid}")])
+            send(chat_id, "اختار المستوى:", kbrows)
+        elif data.startswith("adm:vipset:"):
+            _, _, tid, lvl = data.split(":")
+            x("UPDATE users SET vip=? WHERE user_id=?", (int(lvl), int(tid)))
+            alog(uid, f"تغيير المستوى إلى VIP{lvl}", int(tid), 0, "")
+            send(chat_id, f"✅ المستوى بقى VIP{lvl}.", [[btn("👤 المستخدم", f"adm:u:{tid}")]])
+        elif data.startswith("adm:block:"):
+            tid = int(data.split(":")[2])
+            u2 = one("SELECT blocked FROM users WHERE user_id=?", (tid,))
+            new = 0 if u2["blocked"] else 1
+            x("UPDATE users SET blocked=? WHERE user_id=?", (new, tid))
+            alog(uid, "حظر الحساب" if new else "فك الحظر", tid, 0, "")
+            send(chat_id, "🚫 تم الحظر." if new else "✅ تم فك الحظر.", [[btn("👤 المستخدم", f"adm:u:{tid}")]])
+        elif data.startswith("aapp:") or data.startswith("arej:"):
+            parts = data.split(":")
+            admin_decide(chat_id, uid, parts[1], int(parts[2]), parts[0] == "aapp")
         return
     if data == "a:1":
         show(view_announce(1))
@@ -898,20 +1036,193 @@ def handle_cb(cb):
         show(view_home(uid))
 
 
-def admin_panel(chat_id, uid):
-    if ADMIN_ID and uid != ADMIN_ID:
-        send(chat_id, "الأمر ده للمشرف بس.")
-        return
+def view_admin_home():
     users = one("SELECT COUNT(*) AS c FROM users")["c"]
+    dep = one("SELECT COALESCE(SUM(amount),0) AS s FROM deposits WHERE status='approved'")["s"]
+    wd = one("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE status='approved'")["s"]
+    pd = one("SELECT COUNT(*) AS c FROM deposits WHERE status='pending'")["c"]
+    pw = one("SELECT COUNT(*) AS c FROM withdrawals WHERE status='pending'")["c"]
     bal = one("SELECT COALESCE(SUM(balance),0) AS s FROM users")["s"]
-    rec = one("SELECT COALESCE(SUM(recharge),0) AS s FROM users")["s"]
     text = (
-        "🛠 <b>لوحة المشرف</b>\n\n"
-        f"👥 المستخدمين: {users}\n"
+        "🛠 <b>لوحة المشرف</b>\n━━━━━━━━━━━━━━━\n"
+        f"👥 المستخدمين: <b>{users}</b>\n"
+        f"📥 إجمالي التعبئة: {money(dep)}\n"
+        f"📤 إجمالي السحب: {money(wd)}\n"
         f"💰 إجمالي الأرصدة: {money(bal)}\n"
-        f"📥 إجمالي التعبئة: {money(rec)}"
+        f"⏳ طلبات محتاجة موافقة: <b>{pd + pw}</b> (تعبئة {pd} · سحب {pw})"
     )
-    send(chat_id, text + FOOT)
+    rows = [
+        [btn("👥 المستخدمين", "adm:users:0"), btn("🔎 بحث", "adm:find")],
+        [btn(f"📥 طلبات التعبئة ({pd})", "adm:dep"), btn(f"📤 طلبات السحب ({pw})", "adm:wd")],
+        [btn("📜 سجل الإدارة", "adm:log"), btn("🔄 تحديث", "adm:home")],
+    ]
+    return text, rows
+
+
+def view_admin_users(page=0):
+    per = 8
+    rows = q("SELECT * FROM users ORDER BY joined DESC LIMIT ? OFFSET ?", (per + 1, page * per))
+    text = f"👥 المستخدمين — صفحة {page + 1}\n\n"
+    kbrows = []
+    for r in rows[:per]:
+        flag = " 🚫" if r["blocked"] else ""
+        text += (
+            f"• {r['first_name'] or '—'} @{r['username'] or '—'}{flag}\n"
+            f"  <code>{r['user_id']}</code> · VIP{r['vip']} · {money(r['balance'])}\n"
+        )
+        kbrows.append([btn(f"{(r['first_name'] or r['user_id'])[:18]} — VIP{r['vip']}", f"adm:u:{r['user_id']}")])
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️", f"adm:users:{page - 1}"))
+    if len(rows) > per:
+        nav.append(btn("➡️", f"adm:users:{page + 1}"))
+    if nav:
+        kbrows.append(nav)
+    kbrows.append([btn("⬅️ اللوحة", "adm:home")])
+    return text, kbrows
+
+
+def view_admin_user(tid):
+    u = one("SELECT * FROM users WHERE user_id=?", (tid,))
+    if not u:
+        return "المستخدم غير موجود.", [[btn("⬅️", "adm:users:0")]]
+    dep = one("SELECT COALESCE(SUM(amount),0) AS s FROM deposits WHERE user_id=? AND status='approved'", (tid,))["s"]
+    wd = one("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE user_id=? AND status='approved'", (tid,))["s"]
+    pd = one("SELECT COUNT(*) AS c FROM deposits WHERE user_id=? AND status='pending'", (tid,))["c"]
+    pw = one("SELECT COUNT(*) AS c FROM withdrawals WHERE user_id=? AND status='pending'", (tid,))["c"]
+    text = (
+        f"👤 <b>{u['first_name'] or '—'}</b> @{u['username'] or '—'}\n"
+        f"🆔 <code>{u['user_id']}</code>\n"
+        f"الحساب: {u['account_no']} · كود: {u['ref_code']}\n"
+        f"المستوى: VIP{u['vip']} · الحالة: {'موقوف 🚫' if u['blocked'] else 'نشط ✅'}\n"
+        f"💰 الرصيد: <b>{money(u['balance'])}</b>\n"
+        f"📥 التعبئة: {money(dep)} · 📤 السحب: {money(wd)}\n"
+        f"⏳ معلّق: تعبئة {pd} · سحب {pw}\n"
+        f"📅 انضم: {dstr(u['joined'])}"
+    )
+    rows = [
+        [btn("➕ إضافة رصيد", f"adm:bal:{tid}:add"), btn("➖ خصم رصيد", f"adm:bal:{tid}:sub")],
+        [btn("✏️ تعيين الرصيد", f"adm:bal:{tid}:set"), btn("👑 تغيير المستوى", f"adm:vip:{tid}")],
+        [btn("📥 طلبات التعبئة", "adm:dep"), btn("📤 طلبات السحب", "adm:wd")],
+        [btn("🚫 حظر" if not u["blocked"] else "✅ فك الحظر", f"adm:block:{tid}")],
+        [btn("⬅️ المستخدمين", "adm:users:0")],
+    ]
+    return text, rows
+
+
+def view_admin_queue(kind):
+    table = "deposits" if kind == "dep" else "withdrawals"
+    rows_db = q(f"SELECT * FROM {table} WHERE status='pending' ORDER BY id DESC LIMIT 10")
+    title = "📥 طلبات التعبئة" if kind == "dep" else "📤 طلبات السحب"
+    if not rows_db:
+        return f"{title}\n\nمفيش طلبات معلقة.", [[btn("⬅️ اللوحة", "adm:home")]]
+    text = title + "\n━━━━━━━━━━━━━━━\n"
+    kbrows = []
+    for r in rows_db:
+        u = one("SELECT first_name, username, balance FROM users WHERE user_id=?", (r["user_id"],))
+        who = (u["first_name"] or "—") if u else "—"
+        handle = (u["username"] or "—") if u else "—"
+        extra = f" · {METHODS[r['method']]['name']}" if kind == "dep" else ""
+        text += (
+            f"#{r['id']} — {who} @{handle}\n"
+            f"   <code>{r['user_id']}</code> · {money(r['amount'])}{extra}\n"
+            f"   {dstr(r['ts'])}\n\n"
+        )
+        kbrows.append([
+            btn(f"✅ #{r['id']}", f"aapp:{kind}:{r['id']}"),
+            btn(f"❌ #{r['id']}", f"arej:{kind}:{r['id']}"),
+            btn(f"👤 #{r['id']}", f"adm:u:{r['user_id']}"),
+        ])
+    kbrows.append([btn("⬅️ اللوحة", "adm:home")])
+    return text, kbrows
+
+
+def view_admin_log():
+    rows_db = q("SELECT * FROM admin_log ORDER BY id DESC LIMIT 10")
+    if not rows_db:
+        return "📜 سجل الإدارة\n\nمفيش عمليات.", [[btn("⬅️ اللوحة", "adm:home")]]
+    text = "📜 سجل الإدارة\n━━━━━━━━━━━━━━━\n"
+    for r in rows_db:
+        text += (
+            f"• {dstr(r['ts'])} — {r['action']}\n"
+            f"   مشرف <code>{r['admin_id']}</code> → مستخدم <code>{r['target_id']}</code>"
+            + (f" · {money(r['amount'])}" if r["amount"] else "")
+            + (f"\n   {r['note']}" if r["note"] else "")
+            + "\n"
+        )
+    return text, [[btn("🔄 تحديث", "adm:log"), btn("⬅️ اللوحة", "adm:home")]]
+
+
+def admin_panel(chat_id, uid):
+    ids = admin_ids()
+    if not ids:
+        set_setting("admins", str(uid))
+        alog(uid, "تفعيل لوحة المشرف", uid, 0, "أول حساب يفتح /admin")
+        send(chat_id, "🛠 تم تفعيل لوحة المشرف على حسابك.\nمن الآن /admin ليك وحدك.")
+    elif uid not in ids:
+        send(chat_id, "غير مسموح.")
+        return
+    send(chat_id, *view_admin_home())
+
+
+def admin_apply_balance(chat_id, admin_id, target, op, amount, reason):
+    u = one("SELECT * FROM users WHERE user_id=?", (target,))
+    if not u:
+        send(chat_id, "المستخدم غير موجود.")
+        return
+    if op == "add":
+        add_balance(target, amount)
+        act = "إضافة رصيد"
+    elif op == "sub":
+        add_balance(target, -amount)
+        act = "خصم رصيد"
+    else:
+        x("UPDATE users SET balance=? WHERE user_id=?", (amount, target))
+        act = "تعيين رصيد"
+    alog(admin_id, act, target, amount, reason)
+    send(chat_id, f"✅ {act}: {money(amount)}\nالسبب: {reason}", [[btn("👤 المستخدم", f"adm:u:{target}")]])
+    if not u["blocked"]:
+        send(target, f"🔔 تحديث من الإدارة على رصيدك: {act} {money(amount)}\nرصيدك الآن: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (target,))['balance'])}</b>" + FOOT)
+
+
+def admin_decide(chat_id, admin_id, kind, item_id, approve):
+    table = "deposits" if kind == "dep" else "withdrawals"
+    r = one(f"SELECT * FROM {table} WHERE id=?", (item_id,))
+    if not r or r["status"] != "pending":
+        send(chat_id, "الطلب مش موجود أو اتحسم قبل كده.")
+        return
+    u = one("SELECT * FROM users WHERE user_id=?", (r["user_id"],))
+    if approve:
+        if kind == "dep":
+            add_balance(r["user_id"], r["amount"])
+            x("UPDATE users SET recharge = recharge + ? WHERE user_id=?", (r["amount"], r["user_id"]))
+            add_tx(r["user_id"], "deposit", r["amount"], f"تعبئة رصيد معتمدة #{item_id}")
+            ref = u["referred_by"] if u else None
+            if ref:
+                already = one("SELECT COUNT(*) AS c FROM txs WHERE user_id=? AND kind='ref'", (r["user_id"],))["c"]
+                if not already:
+                    bonus = round(float(r["amount"]) * 0.10, 2)
+                    add_balance(ref, bonus)
+                    add_tx(ref, "ref", bonus, "عمولة إحالة 10%")
+                    x("UPDATE users SET ref_count = ref_count + 1 WHERE user_id=?", (ref,))
+                    send(ref, f"👥 عضو من فريقك عبّى رصيد. اتضاف لك {money(bonus)}." + FOOT)
+            send(r["user_id"], f"✅ <b>تمت الموافقة على تعبئة {money(r['amount'])}</b>\nرصيدك: <b>{money(one('SELECT balance FROM users WHERE user_id=?', (r['user_id'],))['balance'])}</b>" + FOOT, tabbar("me"))
+        else:
+            if float(u["balance"]) < float(r["amount"]):
+                send(chat_id, "رصيد المستخدم أقل من المبلغ، ارفض الطلب أو عدّل رصيده الأول.")
+                return
+            add_balance(r["user_id"], -r["amount"])
+            x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (r["amount"], r["user_id"]))
+            add_tx(r["user_id"], "withdraw", -r["amount"], f"سحب معتمد #{item_id}")
+            send(r["user_id"], f"✅ <b>تم تحويل {money(r['amount'])}</b>" + FOOT, tabbar("me"))
+        x(f"UPDATE {table} SET status='approved', decided=? WHERE id=?", (time.time(), item_id))
+        alog(admin_id, f"موافقة على {'تعبئة' if kind == 'dep' else 'سحب'} #{item_id}", r["user_id"], r["amount"], "")
+        send(chat_id, f"✅ اتعتمد الطلب #{item_id}.", [[btn("⬅️ الطلبات", f"adm:{kind}")]])
+    else:
+        x(f"UPDATE {table} SET status='rejected', decided=? WHERE id=?", (time.time(), item_id))
+        alog(admin_id, f"رفض {'تعبئة' if kind == 'dep' else 'سحب'} #{item_id}", r["user_id"], r["amount"], "")
+        send(r["user_id"], f"❌ <b>تم رفض الطلب #{item_id}</b> بقيمة {money(r['amount'])}." + FOOT, tabbar("me"))
+        send(chat_id, f"❌ اترفض الطلب #{item_id}.", [[btn("⬅️ الطلبات", f"adm:{kind}")]])
 
 
 # ---------------------------------------------------------------- health / main
