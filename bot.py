@@ -1659,6 +1659,36 @@ def keepalive_loop():
             print("keepalive ping failed:", exc, flush=True)
 
 
+def base_url():
+    b = APP_URL.rstrip("/")
+    if b.endswith("/app"):
+        b = b[:-4]
+    return b
+
+
+def webhook_secret():
+    v = setting("webhook_secret", "")
+    if not v:
+        import secrets
+        v = secrets.token_urlsafe(24)
+        set_setting("webhook_secret", v)
+    return v
+
+
+def webhook_path():
+    return "/tg/" + webhook_secret()
+
+
+def set_webhook():
+    url = base_url() + webhook_path()
+    try:
+        r = api("setWebhook", url=url, allowed_updates=["message", "callback_query"],
+                drop_pending_updates=False)
+        print("webhook set:", r.get("ok"), (r.get("description") or ""), flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 class Web(BaseHTTPRequestHandler):
     server_version = "nile/1.0"
 
@@ -1705,6 +1735,14 @@ class Web(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return self.j({"error": "bad request"}, 400)
+        if p.startswith("/tg/"):
+            if p != webhook_path():
+                return self.j({"error": "not found"}, 404)
+            try:
+                handle_update(body)
+            except Exception:
+                traceback.print_exc()
+            return self.j({"ok": True})
         if not p.startswith("/api/"):
             return self.j({"error": "not found"}, 404)
         action = p[5:]
@@ -2201,6 +2239,9 @@ if __name__ == "__main__":
     resolve_token()
     init_db()
     threading.Thread(target=set_profile, daemon=True).start()
-    threading.Thread(target=poll_loop, daemon=True).start()
+    if os.environ.get("USE_POLLING") == "1":
+        threading.Thread(target=poll_loop, daemon=True).start()
+    else:
+        threading.Thread(target=set_webhook, daemon=True).start()
     print("nile invest simulation bot up", flush=True)
     main()
