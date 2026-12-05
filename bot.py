@@ -289,7 +289,8 @@ def init_db():
                      "ALTER TABLE deposits ADD COLUMN flag TEXT",
                      "ALTER TABLE withdrawals ADD COLUMN address TEXT",
                      "ALTER TABLE deposits ADD COLUMN txid TEXT",
-                     "ALTER TABLE withdrawals ADD COLUMN txid TEXT"):
+                     "ALTER TABLE withdrawals ADD COLUMN txid TEXT",
+                     "ALTER TABLE tasks ADD COLUMN src TEXT DEFAULT 'vip'"):
             try:
                 c.execute(stmt)
                 c.commit()
@@ -412,6 +413,14 @@ def today():
 
 def vip_info(lvl):
     lvl = max(0, min(9, int(lvl)))
+    try:
+        rows = vip_table()
+        if rows and lvl < len(rows):
+            v = rows[lvl]
+            return {"lvl": lvl, "price": float(v.get("price", 0)), "daily": float(v.get("daily", 0)),
+                    "total": float(v.get("total", 0)), "tasks": int(v.get("tasks", 1))}
+    except Exception:
+        traceback.print_exc()
     return VIPS[lvl]
 
 
@@ -594,6 +603,22 @@ def view_vip_detail(uid, lvl):
     return text + FOOT, rows
 
 
+def free_allowance():
+    """The free daily task is its own allowance: it never takes a slot from a VIP quota."""
+    try:
+        v = vip_table()[0]
+        return max(0, int(v.get("tasks", 1))), float(v.get("daily", 0))
+    except Exception:
+        traceback.print_exc()
+        return 1, 1.0
+
+
+def reset_vip_quota(uid):
+    """A tier grants its full task count as fresh tasks, so a new tier starts a clean quota."""
+    x("UPDATE users SET tasks_done=0 WHERE user_id=?", (uid,))
+    x("DELETE FROM tasks WHERE user_id=? AND day=? AND src='vip' AND status='progress'", (uid, today()))
+
+
 def task_counts(uid):
     u = one("SELECT * FROM users WHERE user_id=?", (uid,))
     day = today()
@@ -601,20 +626,29 @@ def task_counts(uid):
         x("UPDATE users SET task_date=?, tasks_done=0 WHERE user_id=?", (day, uid))
         x("DELETE FROM tasks WHERE user_id=? AND day<>?", (uid, day))
         u = one("SELECT * FROM users WHERE user_id=?", (uid,))
+    free_n, free_income = free_allowance()
     v = vip_info(u["vip"])
-    total = v["tasks"]
-    done = int(u["tasks_done"] or 0)
-    open_rows = q(
-        "SELECT * FROM tasks WHERE user_id=? AND day=? AND status='progress' ORDER BY id", (uid, day)
-    )
-    if not open_rows and done < total:
-        per = v["daily"] / max(1, total)
-        for i in range(done, total):
-            x(
-                "INSERT INTO tasks(user_id, day, price, income, status, ts) VALUES(?,?,?,?,'progress',?)",
-                (uid, day, round(per * 10, 2), round(per, 2), time.time()),
-            )
-    return total, done
+    vip_total = int(v["tasks"] or 0) if int(u["vip"] or 0) > 0 else 0
+    vip_done = int(u["tasks_done"] or 0)
+    free_rows = q("SELECT * FROM tasks WHERE user_id=? AND day=? AND src='free'", (uid, day))
+    if free_n and len(free_rows) < free_n:
+        for _ in range(free_n - len(free_rows)):
+            x("INSERT INTO tasks(user_id, day, price, income, status, ts, src) VALUES(?,?,?,?,'progress',?,'free')",
+              (uid, day, round(free_income * 10, 2), round(free_income, 2), time.time()))
+        free_rows = q("SELECT * FROM tasks WHERE user_id=? AND day=? AND src='free'", (uid, day))
+    free_done = sum(1 for r in free_rows if r["status"] == "done")
+    open_vip = one("SELECT COUNT(*) c FROM tasks WHERE user_id=? AND day=? AND src='vip' AND status='progress'",
+                   (uid, day))["c"]
+    if vip_total and vip_done + int(open_vip) < vip_total:
+        daily = float(v["daily"] or 0)
+        per = round(daily / max(1, vip_total), 2)
+        tail = round(daily - per * (vip_total - 1), 2)
+        start = vip_done + int(open_vip)
+        for i in range(start, vip_total):
+            inc = tail if i == vip_total - 1 else per
+            x("INSERT INTO tasks(user_id, day, price, income, status, ts, src) VALUES(?,?,?,?,'progress',?,'vip')",
+              (uid, day, round(inc * 10, 2), inc, time.time()))
+    return free_n + vip_total, free_done + vip_done
 
 
 def view_task(uid, tab="progress"):
@@ -1148,6 +1182,7 @@ def do_buy_vip(chat_id, uid, lvl):
         return
     add_balance(uid, -v["price"])
     x("UPDATE users SET vip=? WHERE user_id=?", (lvl, uid))
+    reset_vip_quota(uid)
     x("INSERT INTO vip_log(user_id, vip, price, ts) VALUES(?,?,?,?)", (uid, lvl, v["price"], time.time()))
     add_tx(uid, "vip", -v["price"], f"فتح مستوى VIP{lvl}")
     send(
@@ -1165,8 +1200,9 @@ def do_task_complete(chat_id, uid, task_id):
         send(chat_id, "المهمة دي مكتملة أو مش موجودة." + FOOT, tabbar("task"))
         return
     x("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
-    x("UPDATE users SET tasks_done = tasks_done + 1, total_profit = total_profit + ? WHERE user_id=?",
-      (row["income"], uid))
+    if (row["src"] or "vip") != "free":
+        x("UPDATE users SET tasks_done = tasks_done + 1 WHERE user_id=?", (uid,))
+    x("UPDATE users SET total_profit = total_profit + ? WHERE user_id=?", (row["income"], uid))
     add_balance(uid, row["income"])
     add_tx(uid, "task", row["income"], "عمولة إتمام مهمة")
     u = one("SELECT * FROM users WHERE user_id=?", (uid,))
@@ -2821,6 +2857,7 @@ class Web(BaseHTTPRequestHandler):
             tid = int(body.get("id") or 0)
             lvl = int(body.get("lvl") or 0)
             x("UPDATE users SET vip=? WHERE user_id=?", (lvl, tid))
+            reset_vip_quota(tid)
             alog(tid, "تغيير المستوى", tid, None, "VIP%d" % lvl)
             notify_user(tid, "تم تحديث مستواك إلى VIP%d من الإدارة." % lvl)
             return {"ok": True}
