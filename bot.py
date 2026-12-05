@@ -22,7 +22,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+TOKEN = ""
 ADMIN_ID = int(os.environ.get("ADMIN_ID") or 0)
 SUPPORT = os.environ.get("SUPPORT", "@nileinvest_support")
 DB_PATH = os.environ.get("DB_PATH", "invest.db")
@@ -212,7 +212,9 @@ API = "https://api.telegram.org/bot{}/".format(TOKEN)
 def api(method, **params):
     data = json.dumps(params).encode("utf-8")
     req = urllib.request.Request(
-        API + method, data=data, headers={"Content-Type": "application/json"}
+        "https://api.telegram.org/bot%s/%s" % (TOKEN, method),
+        data=data,
+        headers={"Content-Type": "application/json"},
     )
     try:
         with urllib.request.urlopen(req, timeout=40) as resp:
@@ -953,6 +955,46 @@ def handle_update(u):
         handle_cb(u["callback_query"])
 
 
+def _token_candidates():
+    cands = []
+    env = (os.environ.get("BOT_TOKEN") or "").strip()
+    if env:
+        cands.append(env)
+    for path in ("/etc/secrets/bottoken", "bottoken", "/opt/render/project/src/bottoken"):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                val = fh.read().strip()
+            if val:
+                cands.append(val)
+        except Exception:
+            continue
+    return cands
+
+
+def _token_ok(tok):
+    try:
+        with urllib.request.urlopen(
+            "https://api.telegram.org/bot%s/getMe" % tok, timeout=15
+        ) as resp:
+            return bool(json.loads(resp.read().decode("utf-8")).get("ok"))
+    except Exception:
+        return False
+
+
+def resolve_token():
+    global TOKEN
+    for cand in _token_candidates():
+        if _token_ok(cand):
+            TOKEN = cand
+            print("token accepted from candidate", flush=True)
+            return True
+    cands = _token_candidates()
+    if cands:
+        TOKEN = cands[0]
+        print("no candidate verified, using first", flush=True)
+    return False
+
+
 def main():
     init_db()
     ThreadingHTTPServer(("0.0.0.0", PORT), Health).serve_forever()
@@ -981,6 +1023,7 @@ def poll_loop():
 
 
 if __name__ == "__main__":
+    resolve_token()
     init_db()
     threading.Thread(target=set_profile, daemon=True).start()
     threading.Thread(target=poll_loop, daemon=True).start()
