@@ -130,18 +130,33 @@ class _PGConn:
             ("INTO " + t) in s for t in _TABLES_WITH_ID
         )
         cur = self._cur()
-        if want_id:
-            cur.execute(s + " RETURNING id", tuple(args))
-            row = cur.fetchone()
-            rid = (row or {}).get("id")
-            return _PGResult([row] if row else [], rid)
-        cur.execute(s, tuple(args))
-        rows = cur.fetchall() if cur.description else None
-        return _PGResult(rows, None)
+        try:
+            if want_id:
+                cur.execute(s + " RETURNING id", tuple(args))
+                row = cur.fetchone()
+                rid = (row or {}).get("id")
+                return _PGResult([row] if row else [], rid)
+            cur.execute(s, tuple(args))
+            rows = cur.fetchall() if cur.description else None
+            return _PGResult(rows, None)
+        except Exception:
+            # never leave the shared connection in an aborted transaction
+            try:
+                self.raw.rollback()
+            except Exception:
+                pass
+            raise
 
     def executescript(self, script):
         cur = self._cur()
-        cur.execute(_pg_sql(script))
+        try:
+            cur.execute(_pg_sql(script))
+        except Exception:
+            try:
+                self.raw.rollback()
+            except Exception:
+                pass
+            raise
 
     def commit(self):
         self.raw.commit()
@@ -1832,7 +1847,10 @@ class Web(BaseHTTPRequestHandler):
             set_setting("admin_pass_hash", "")
             set_setting("admin_sess_key", os.urandom(24).hex())
             tok = issue_setup_token()
-            return {"ok": True, "url": APP_URL.rstrip("/") + "/admin?setup=" + tok, "expires_min": 60}
+            base = APP_URL.rstrip("/")
+            if base.endswith("/app"):
+                base = base[:-4]
+            return {"ok": True, "url": base + "/admin?setup=" + tok, "expires_min": 60}
         if action == "balance":
             tid = int(body.get("id") or 0)
             op = body.get("op") or "add"
