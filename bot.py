@@ -405,6 +405,7 @@ def send(chat_id, text, keyboard=None):
             is_admin = False
         if not is_admin:
             if not _ALLOW_USER_SEND["on"]:
+                print("send suppressed for", chat_id, flush=True)
                 return None
             _ALLOW_USER_SEND["on"] = False
     params = {
