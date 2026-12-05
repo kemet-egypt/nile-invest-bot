@@ -86,16 +86,82 @@ ANNOUNCE_2 = (
 _conn = None
 _lock = threading.RLock()
 
+DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
+USING_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+_TABLES_WITH_ID = ("txs", "vip_log", "deposits", "withdrawals", "admin_log", "tasks", "notifs")
+
+
+def _pg_sql(sql):
+    out = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+    return out.replace("?", "%s")
+
+
+class _PGResult:
+    def __init__(self, rows=None, lastrowid=None):
+        self._rows = list(rows or [])
+        self.lastrowid = lastrowid
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _PGConn:
+    """Small sqlite3-compatible shim over psycopg2 (named rows, ? placeholders)."""
+
+    def __init__(self, url):
+        import psycopg2
+        import psycopg2.extras
+        self._extras = psycopg2.extras
+        self.raw = psycopg2.connect(url)
+        self.raw.autocommit = False
+
+    def _cur(self):
+        return self.raw.cursor(cursor_factory=self._extras.RealDictCursor)
+
+    def execute(self, sql, args=()):
+        s = _pg_sql(sql)
+        if s.strip().upper().startswith("PRAGMA"):
+            return _PGResult()
+        head = s.lstrip()[:6].upper()
+        want_id = head == "INSERT" and "RETURNING" in s.upper() is False and any(
+            ("INTO " + t) in s for t in _TABLES_WITH_ID
+        )
+        cur = self._cur()
+        if want_id:
+            cur.execute(s + " RETURNING id", tuple(args))
+            row = cur.fetchone()
+            rid = (row or {}).get("id")
+            return _PGResult([row] if row else [], rid)
+        cur.execute(s, tuple(args))
+        rows = cur.fetchall() if cur.description else None
+        return _PGResult(rows, None)
+
+    def executescript(self, script):
+        cur = self._cur()
+        cur.execute(_pg_sql(script))
+
+    def commit(self):
+        self.raw.commit()
+
+    def rollback(self):
+        self.raw.rollback()
+
 
 def db():
     global _conn
     if _conn is None:
-        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        try:
-            _conn.execute("PRAGMA journal_mode=WAL")
-        except Exception:
-            pass
+        if USING_PG:
+            _conn = _PGConn(DATABASE_URL)
+        else:
+            _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+            _conn.row_factory = sqlite3.Row
+            try:
+                _conn.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
     return _conn
 
 
@@ -171,7 +237,10 @@ def init_db():
                 c.execute(stmt)
                 c.commit()
             except Exception:
-                pass
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
         c.executescript(
             """
             CREATE TABLE IF NOT EXISTS notifs(
