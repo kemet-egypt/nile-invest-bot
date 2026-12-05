@@ -915,7 +915,7 @@ def deposit_watcher():
     last_head = 0
     while True:
         try:
-            addr = (setting("deposit_address") or "").strip()
+            addr = (str(cfg("deposit_address") or "") or "").strip()
             if len(addr) >= 20 and addr.lower() != "0x" + "0" * 40:
                 net = bsc_network()
                 contract = BSC_USDT.get(net, BSC_USDT["testnet"])
@@ -2159,7 +2159,7 @@ class Web(BaseHTTPRequestHandler):
                 raise ValueError("أقصى مبلغ $100000.")
             if method not in METHODS:
                 method = list(METHODS.keys())[0]
-            addr = (setting("deposit_address") or "").strip()
+            addr = (str(cfg("deposit_address") or "") or "").strip()
             if len(addr) < 20:
                 raise ValueError("لم يتم ضبط عنوان المحفظة بعد.")
             exp = unique_deposit_amount(amount)
