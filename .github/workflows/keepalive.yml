@@ -1,0 +1,44 @@
+name: keepalive
+
+# Keeps the Render free web instance warm so the first visitor after an idle
+# period does not pay Render's ~50s cold start. This is the outside pinger:
+# it still works when the app itself is asleep and cannot ping itself.
+on:
+  schedule:
+    # Every 5 minutes. GitHub can delay scheduled runs by a few minutes, and
+    # Render sleeps after 15 minutes without traffic, so 5 minutes leaves room
+    # for that delay. 10 minutes does not.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: ping /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ping the public health endpoint
+        run: |
+          url="https://nile-invest-bot.onrender.com/health"
+          code="000"
+          for i in 1 2 3; do
+            start=$(date +%s)
+            code=$(curl -sS -o /tmp/health.txt -w '%{http_code}' --max-time 90 "$url" || true)
+            took=$(( $(date +%s) - start ))
+            echo "attempt $i: HTTP $code after ${took}s"
+            echo "body: $(cat /tmp/health.txt 2>/dev/null)"
+            if [ "$code" = "200" ] && grep -q ok /tmp/health.txt; then
+              echo "keepalive ok (${took}s)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::keepalive ping failed (last HTTP $code) - the Render service may be down or asleep: https://dashboard.render.com/web/srv-dc9p5m0jo6nc73962080"
+          exit 1
