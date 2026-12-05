@@ -843,33 +843,49 @@ def credit_deposit(dep, txhash, net=None):
     return True
 
 
+BSC_RPC = {
+    "testnet": "https://bsc-testnet-rpc.publicnode.com",
+    "mainnet": "https://bsc-dataseed.binance.org",
+}
+TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def rpc_call(method, params):
+    net = bsc_network()
+    url = BSC_RPC.get(net, BSC_RPC["testnet"])
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError(str(data["error"])[:120])
+    return data.get("result") if isinstance(data, dict) else None
+
+
 def deposit_watcher():
     time.sleep(6)
+    last_head = 0
     while True:
         try:
-            key = bsc_api_key()
             addr = (setting("deposit_address") or "").strip()
-            if key and len(addr) >= 20:
+            if len(addr) >= 20 and addr.lower() != "0x" + "0" * 40:
                 net = bsc_network()
                 contract = BSC_USDT.get(net, BSC_USDT["testnet"])
-                chain = 56 if net == "mainnet" else 97
-                url = ("https://api.etherscan.io/v2/api?chainid=%d&module=account&action=tokentx"
-                       "&contractaddress=%s&address=%s&page=1&offset=50&sort=desc&apikey=%s"
-                       % (chain, contract, addr, key))
-                req = urllib.request.Request(url, headers={"User-Agent": "nile-invest/1.0"})
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    data = json.loads(resp.read().decode("utf-8", "replace"))
-                rows = data.get("result") if isinstance(data, dict) else None
-                for t in (rows or []):
-                    if not isinstance(t, dict):
+                head = int(rpc_call("eth_blockNumber", []), 16)
+                start = max(0, (last_head or head - 900) - 5)
+                pad = "0x" + "0" * 24 + addr.lower()[2:]
+                logs = rpc_call("eth_getLogs", [{
+                    "fromBlock": hex(start), "toBlock": "latest",
+                    "address": contract, "topics": [TRANSFER_TOPIC, None, pad]}]) or []
+                last_head = head
+                for lg in logs:
+                    if not isinstance(lg, dict):
                         continue
-                    if (t.get("to") or "").lower() != addr.lower():
-                        continue
-                    txh = (t.get("hash") or "").strip()
+                    txh = (lg.get("transactionHash") or "").strip()
                     if not txh or one("SELECT id FROM deposits WHERE txid=?", (txh,)):
                         continue
                     try:
-                        val = float(t.get("value") or 0) / (10 ** int(t.get("tokenDecimal") or 18))
+                        val = int(lg.get("data") or "0x0", 16) / float(10 ** 18)
                     except Exception:
                         continue
                     dep = one("SELECT * FROM deposits WHERE status='pending' AND txid='' AND ABS(amount - ?) < 0.000001 ORDER BY id LIMIT 1",
@@ -878,7 +894,7 @@ def deposit_watcher():
                         credit_deposit(dep, txh, net)
         except Exception as e:
             print("deposit_watcher:", e, flush=True)
-        time.sleep(60)
+        time.sleep(45)
 
 
 def do_deposit(chat_id, uid, method, amount, txid=""):
