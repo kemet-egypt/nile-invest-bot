@@ -1826,6 +1826,13 @@ class Web(BaseHTTPRequestHandler):
                     "deposits": [{"id": d["id"], "amount": d["amount"], "status": d["status"], "ts": dstr(d["ts"])} for d in deps],
                     "withdrawals": [{"id": w["id"], "amount": w["amount"], "status": w["status"],
                                      "address": w["address"] or "", "ts": dstr(w["ts"])} for w in wds]}
+        if action == "issue_setup":
+            if os.environ.get("ADMIN_PW_HASH"):
+                raise ValueError("كلمة المرور مثبتة من متغير بيئة، لا يمكن استبدالها من هنا.")
+            set_setting("admin_pass_hash", "")
+            set_setting("admin_sess_key", os.urandom(24).hex())
+            tok = issue_setup_token()
+            return {"ok": True, "url": APP_URL.rstrip("/") + "/admin?setup=" + tok, "expires_min": 60}
         if action == "balance":
             tid = int(body.get("id") or 0)
             op = body.get("op") or "add"
