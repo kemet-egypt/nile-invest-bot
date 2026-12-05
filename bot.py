@@ -1252,9 +1252,31 @@ CTYPES = {'html': 'text/html; charset=utf-8', 'css': 'text/css; charset=utf-8',
 APP_URL = os.environ.get("APP_URL", "https://nile-invest-bot.onrender.com/app")
 
 
+_TOKC = {"v": None}
+
+
+def bot_token_cached():
+    if _TOKC["v"]:
+        return _TOKC["v"]
+    try:
+        _TOKC["v"] = resolve_token()
+    except Exception:
+        traceback.print_exc()
+        _TOKC["v"] = None
+    return _TOKC["v"]
+
+
 def tg_user_from_init(init_data):
     if not init_data:
         return None
+    try:
+        return _tg_user_from_init(init_data)
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
+def _tg_user_from_init(init_data):
     try:
         raw = [p.split("=", 1) for p in init_data.split("&") if "=" in p]
         data = {k: urllib.parse.unquote(v) for k, v in raw}
@@ -1263,9 +1285,10 @@ def tg_user_from_init(init_data):
     got = data.pop("hash", "")
     if not got:
         return None
-    tok = resolve_token()
+    tok = bot_token_cached()
     if not tok:
         return None
+    tok = tok.strip()
     check = "\n".join("%s=%s" % (k, data[k]) for k in sorted(data))
     secret = hmac.new(b"WebAppData", tok.encode(), hashlib.sha256).digest()
     want = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
@@ -1414,7 +1437,11 @@ class Web(BaseHTTPRequestHandler):
         if not p.startswith("/api/"):
             return self.j({"error": "not found"}, 404)
         action = p[5:]
-        tu = tg_user_from_init(body.get("initData") or "")
+        try:
+            tu = tg_user_from_init(body.get("initData") or "")
+        except Exception:
+            traceback.print_exc()
+            tu = None
         if not tu and body.get("init"):
             cand = tg_user_from_init(body.get("init") or "")
             if cand and int(cand.get("id") or 0) == 900000001:
