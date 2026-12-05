@@ -248,7 +248,8 @@ def init_db():
         c.commit()
         for stmt in ("ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0",
                      "ALTER TABLE withdrawals ADD COLUMN address TEXT",
-                     "ALTER TABLE deposits ADD COLUMN txid TEXT"):
+                     "ALTER TABLE deposits ADD COLUMN txid TEXT",
+                     "ALTER TABLE withdrawals ADD COLUMN txid TEXT"):
             try:
                 c.execute(stmt)
                 c.commit()
@@ -839,6 +840,43 @@ def unique_deposit_amount(base):
         if not one("SELECT id FROM deposits WHERE status='pending' AND ABS(amount - ?) < 0.000001", (cand,)):
             return cand
     return round(base + random.randint(1, 99) / 100.0, 2)
+
+
+def hot_wallet_key():
+    return (os.environ.get("HOT_WALLET_KEY") or "").strip()
+
+
+def hot_wallet_address():
+    k = hot_wallet_key()
+    if not k:
+        return ""
+    try:
+        from eth_account import Account
+        return Account.from_key(k).address
+    except Exception as e:
+        print("hot wallet key invalid:", e, flush=True)
+        return ""
+
+
+def send_usdt(to, amount):
+    from eth_account import Account
+    key = hot_wallet_key()
+    if not key:
+        raise RuntimeError("no hot wallet key")
+    acct = Account.from_key(key)
+    net = bsc_network()
+    contract = BSC_USDT.get(net, BSC_USDT["testnet"])
+    chain = 56 if net == "mainnet" else 97
+    nonce = int(rpc_call("eth_getTransactionCount", [acct.address, "pending"]), 16)
+    gas_price = int(rpc_call("eth_gasPrice", []), 16)
+    amount_units = int(round(float(amount) * 10 ** 18))
+    data = ("0xa9059cbb" + to.lower().replace("0x", "").rjust(64, "0")
+            + hex(amount_units)[2:].rjust(64, "0"))
+    tx = {"nonce": nonce, "gasPrice": gas_price, "gas": 80000,
+          "to": bytes.fromhex(contract[2:]), "value": 0, "data": data, "chainId": chain}
+    signed = acct.sign_transaction(tx)
+    raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+    return rpc_call("eth_sendRawTransaction", ["0x" + raw.hex()])
 
 
 def credit_deposit(dep, txhash, net=None):
@@ -1435,10 +1473,24 @@ def admin_decide(chat_id, admin_id, kind, item_id, approve):
             if float(u["balance"]) < float(r["amount"]):
                 send(chat_id, "رصيد المستخدم أقل من المبلغ، ارفض الطلب أو عدّل رصيده الأول.")
                 return
+            txh = ""
+            if hot_wallet_address():
+                try:
+                    txh = send_usdt(r["address"], float(r["amount"]))
+                except Exception as e:
+                    print("withdraw transfer failed:", e, flush=True)
+                    send(chat_id, "\u274c فشل التحويل على الشبكة: " + str(e)[:200])
+                    return
             add_balance(r["user_id"], -r["amount"])
             x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (r["amount"], r["user_id"]))
             add_tx(r["user_id"], "withdraw", -r["amount"], f"سحب معتمد #{item_id}")
-            notify_user(r["user_id"], "تم السحب بنجاح بقيمة " + money(r["amount"]), "wd", float(r["amount"]), r["address"] or "", "approved")
+            if txh:
+                try:
+                    x("UPDATE withdrawals SET txid=? WHERE id=?", (txh, item_id))
+                except Exception:
+                    pass
+            link = explorer_tx(txh) if txh else ""
+            notify_user(r["user_id"], "تم السحب بنجاح بقيمة " + money(r["amount"]) + ((" | " + link) if link else ""), "wd", float(r["amount"]), txh or (r["address"] or ""), "approved")
             send(r["user_id"], f"✅ <b>تم تحويل {money(r['amount'])}</b>" + FOOT, tabbar("me"))
         x(f"UPDATE {table} SET status='approved', decided=? WHERE id=?", (time.time(), item_id))
         alog(admin_id, f"موافقة على {'تعبئة' if kind == 'dep' else 'سحب'} #{item_id}", r["user_id"], r["amount"], "")
