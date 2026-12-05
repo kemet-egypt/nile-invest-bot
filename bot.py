@@ -1259,7 +1259,8 @@ def bot_token_cached():
     if _TOKC["v"]:
         return _TOKC["v"]
     try:
-        _TOKC["v"] = resolve_token()
+        resolve_token()
+        _TOKC["v"] = TOKEN or None
     except Exception:
         traceback.print_exc()
         _TOKC["v"] = None
