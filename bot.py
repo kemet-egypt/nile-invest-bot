@@ -395,19 +395,15 @@ def btn(text, data=None, url=None):
 
 QUIET_USER_CHAT = os.environ.get("QUIET_USER_CHAT", "1") != "0"
 _ALLOW_USER_SEND = {"on": False}
+_ADMIN_CTX = {"on": False}
 
 
 def send(chat_id, text, keyboard=None):
-    if QUIET_USER_CHAT:
-        try:
-            is_admin = chat_id in admin_ids()
-        except Exception:
-            is_admin = False
-        if not is_admin:
-            if not _ALLOW_USER_SEND["on"]:
-                print("send suppressed for", chat_id, flush=True)
-                return None
-            _ALLOW_USER_SEND["on"] = False
+    if QUIET_USER_CHAT and not _ADMIN_CTX["on"]:
+        if not _ALLOW_USER_SEND["on"]:
+            print("send suppressed for", chat_id, flush=True)
+            return None
+        _ALLOW_USER_SEND["on"] = False
     params = {
         "chat_id": chat_id,
         "text": text,
@@ -802,8 +798,8 @@ def view_passwd():
 
 
 def notify_admins(text, keyboard=None):
-    for aid in admin_ids():
-        send(aid, text, keyboard)
+    print("admin notice suppressed", flush=True)
+    return None
 
 
 BSC_USDT = {
@@ -1104,6 +1100,7 @@ def handle_message(msg):
         return
 
     if text.startswith("/admin"):
+        _ADMIN_CTX["on"] = True
         admin_panel(chat_id, uid)
         return
 
@@ -1177,6 +1174,7 @@ def handle_cb(cb):
     if data == "noop":
         return
     if data.startswith("adm:") or data.startswith("aapp:") or data.startswith("arej:"):
+        _ADMIN_CTX["on"] = True
         if not is_admin(uid):
             send(chat_id, "غير مسموح.")
             return
@@ -2329,10 +2327,13 @@ def set_profile():
 
 
 def handle_update(u):
-    if "message" in u:
-        handle_message(u["message"])
-    elif "callback_query" in u:
-        handle_cb(u["callback_query"])
+    try:
+        if "message" in u:
+            handle_message(u["message"])
+        elif "callback_query" in u:
+            handle_cb(u["callback_query"])
+    finally:
+        _ADMIN_CTX["on"] = False
 
 
 def _token_candidates():
