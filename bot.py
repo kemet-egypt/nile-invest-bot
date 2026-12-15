@@ -3436,12 +3436,13 @@ def fix_wheel_payouts():
         amt = float(r["amount"] or 0)
         if amt <= WHEEL_CAP:
             continue
-        u = one("SELECT balance FROM users WHERE user_id=?", (r["user_id"],))
+        u = one("SELECT balance, total_profit FROM users WHERE user_id=?", (r["user_id"],))
         bal = float((u["balance"] if u else 0) or 0)
+        tp = float((u["total_profit"] if u else 0) or 0)
         take = min(amt, max(0.0, bal))
         if take > 0:
             add_balance(r["user_id"], -take)
-        x("UPDATE users SET total_profit = MAX(0, total_profit - ?) WHERE user_id=?", (amt, r["user_id"]))
+        x("UPDATE users SET total_profit=? WHERE user_id=?", (max(0.0, tp - amt), r["user_id"]))
         add_tx(r["user_id"], "wheel", -take, "عكس جائزة عجلة غير صحيحة #%s" % r["id"])
         notify_user(r["user_id"], "تم تصحيح جائزة عجلة الحظ غير صحيحة بقيمة " + money(amt),
                     "wheel", -take, "", "rejected")
@@ -3465,7 +3466,10 @@ def drop_demo_announce():
 def main():
     init_db()
     drop_demo_announce()
-    fix_wheel_payouts()
+    try:
+        fix_wheel_payouts()
+    except Exception:
+        traceback.print_exc()
     try:
         resolve_token()
         set_profile()
