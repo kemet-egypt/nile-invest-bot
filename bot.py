@@ -397,6 +397,93 @@ def debit_balance(user_id, amount):
 # ---------------------------------------------------------------- helpers
 
 
+WELCOME_TPL = (
+    "أهلا {first} (@{name})! الاستعداد لمغامرة مثيرة!\n\n"
+    "انضم إلينا وأكمل التحديات واربح مكافآت مجنونة وستعزز تجربة اللعب الخاصة بك بشكل كبير!\n"
+    "أطلق العنان لقوة فريقك! قم بتشكيل فريق قوي واستمتع بمزيد من المرح!\n\n"
+    "انقر على \"ابدأ الآن\" لفتح فصل جديد في عالم التشغيل !"
+)
+
+BOT_I18N = {
+    "en": {WELCOME_TPL: (
+        "Welcome {first} (@{name})! Get ready for an exciting run!\n\n"
+        "Join us, finish the daily tasks and earn your rewards.\n"
+        "Build your team and earn commission on your team's activity.\n\n"
+        "Tap \"Start Now\" to open the app.")},
+    "fr": {WELCOME_TPL: (
+        "Bienvenue {first} (@{name}) ! Préparez-vous à une aventure passionnante !\n\n"
+        "Rejoignez-nous, terminez les tâches du jour et gagnez vos récompenses.\n"
+        "Formez votre équipe et touchez une commission sur son activité.\n\n"
+        "Appuyez sur « Start Now » pour ouvrir l'application.")},
+    "de": {WELCOME_TPL: (
+        "Willkommen {first} (@{name})! Mach dich bereit für eine spannende Reise!\n\n"
+        "Mach mit, erledige die täglichen Aufgaben und sichere dir deine Prämien.\n"
+        "Baue dein Team auf und verdiene Provision an dessen Aktivität.\n\n"
+        "Tippe auf \"Start Now\", um die App zu öffnen.")},
+    "es": {WELCOME_TPL: (
+        "¡Bienvenido {first} (@{name})! ¡Prepárate para una aventura emocionante!\n\n"
+        "Únete, completa las tareas del día y gana tus recompensas.\n"
+        "Forma tu equipo y gana comisión por su actividad.\n\n"
+        "Pulsa \"Start Now\" para abrir la app.")},
+    "ru": {WELCOME_TPL: (
+        "Добро пожаловать, {first} (@{name})! Готовьтесь к интересному старту!\n\n"
+        "Выполняйте ежедневные задания и получайте награды.\n"
+        "Соберите команду и получайте комиссию с её активности.\n\n"
+        "Нажмите «Start Now», чтобы открыть приложение.")},
+    "tr": {WELCOME_TPL: (
+        "Hoş geldin {first} (@{name})! Heyecanlı bir başlangıca hazır ol!\n\n"
+        "Katıl, günlük görevleri tamamla ve ödüllerini kazan.\n"
+        "Ekibini kur ve ekibinin hareketinden komisyon kazan.\n\n"
+        "Uygulamayı açmak için \"Start Now\" düğmesine dokun.")},
+    "hi": {WELCOME_TPL: (
+        "स्वागत है {first} (@{name})! एक रोमांचक शुरुआत के लिए तैयार हो जाइए!\n\n"
+        "जुड़िए, रोज़ के काम पूरे कीजिए और अपने इनाम पाइए।\n"
+        "अपनी टीम बनाइए और उसकी गतिविधि पर कमीशन कमाइए।\n\n"
+        "ऐप खोलने के लिए \"Start Now\" दबाइए।")},
+    "id": {WELCOME_TPL: (
+        "Selamat datang {first} (@{name})! Bersiaplah untuk awal yang seru!\n\n"
+        "Bergabunglah, selesaikan tugas harian dan dapatkan hadiah Anda.\n"
+        "Bentuk tim Anda dan dapatkan komisi dari aktivitas tim.\n\n"
+        "Ketuk \"Start Now\" untuk membuka aplikasi.")},
+    "pt": {WELCOME_TPL: (
+        "Bem-vindo, {first} (@{name})! Prepare-se para um começo empolgante!\n\n"
+        "Participe, conclua as tarefas do dia e ganhe suas recompensas.\n"
+        "Monte sua equipe e ganhe comissão pela atividade dela.\n\n"
+        "Toque em \"Start Now\" para abrir o app.")},
+}
+
+LANGS_ALL = ("ar", "en", "fr", "de", "es", "ru", "tr", "hi", "id", "pt")
+_BOT_LANG_CACHE = {}
+
+
+def user_lang(uid):
+    """The language this user picked in the Mini App ('' or 'ar' means Arabic)."""
+    try:
+        if uid in _BOT_LANG_CACHE:
+            return _BOT_LANG_CACHE[uid]
+        r = one("SELECT lang FROM users WHERE user_id=?", (uid,))
+        lg = (r["lang"] if r else "") or ""
+    except Exception:
+        lg = ""
+    lg = lg if lg in LANGS_ALL else "ar"
+    _BOT_LANG_CACHE[uid] = lg
+    return lg
+
+
+def bt(uid, text, **kw):
+    """Translate one whole bot message. Falls back to the Arabic source when a
+    translation is missing, so a message is never half translated."""
+    lg = user_lang(uid)
+    table = BOT_I18N.get(lg) or {}
+    out = table.get(text, text)
+    if kw:
+        try:
+            out = out.format(**kw)
+        except Exception:
+            out = text.format(**kw) if "{" in text else text
+    return out
+
+
 def money(v):
     try:
         return f"${v:,.2f}"
@@ -2795,12 +2882,7 @@ def start_view(uid):
     u = one("SELECT * FROM users WHERE user_id=?", (uid,))
     name = u["username"] or u["first_name"] or ""
     first = u["first_name"] or name
-    text = (
-        "أهلا " + first + " (@" + name + ")! الاستعداد لمغامرة مثيرة!\n\n"
-        "انضم إلينا وأكمل التحديات واربح مكافآت مجنونة وستعزز تجربة اللعب الخاصة بك بشكل كبير!\n"
-        "أطلق العنان لقوة فريقك! قم بتشكيل فريق قوي واستمتع بمزيد من المرح!\n\n"
-        "انقر على \"ابدأ الآن\" لفتح فصل جديد في عالم التشغيل !"
-    )
+    text = bt(uid, WELCOME_TPL, first=first, name=name)
     try:
         api("sendMessage", chat_id=uid, text="‎", reply_markup=json.dumps({"remove_keyboard": True}))
     except Exception:
