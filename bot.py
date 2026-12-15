@@ -1009,65 +1009,6 @@ def pay_links(amount, address, dep_id=0):
             "token": token, "chain": chain, "units": units}
 
 
-def hot_wallet_key():
-    return (os.environ.get("HOT_WALLET_KEY") or "").strip()
-
-
-def hot_wallet_address():
-    k = hot_wallet_key()
-    if not k:
-        return ""
-    try:
-        from eth_account import Account
-        return Account.from_key(k).address
-    except Exception as e:
-        print("hot wallet key invalid:", e, flush=True)
-        return ""
-
-
-PAYOUT_CHAIN = 56
-
-
-def payout_token():
-    """Payouts go out in real BNB Chain USDT, whatever the deposit settings say."""
-    return BSC_USDT["mainnet"]
-
-
-def payout_data(to, amount):
-    amount_units = int(round(float(amount) * 10 ** 18))
-    return "0xa9059cbb" + _pad32(to) + _pad32(hex(amount_units)[2:])
-
-
-def token_balance(addr, token=None, net="mainnet"):
-    token = token or payout_token()
-    try:
-        res = rpc_call("eth_call", [{"to": token, "data": "0x70a08231" + _pad32(addr)}, "latest"], net)
-        return int(res or "0x0", 16) / float(10 ** 18)
-    except Exception as e:
-        print("token_balance:", e, flush=True)
-        return 0.0
-
-
-def send_usdt(to, amount):
-    """Signs and broadcasts a real USDT transfer on BNB Chain from the payout wallet."""
-    from eth_account import Account
-    key = hot_wallet_key()
-    if not key:
-        raise RuntimeError("مفتاح محفظة الدفع غير مضبوط")
-    acct = Account.from_key(key)
-    bal = token_balance(acct.address)
-    if bal + 1e-9 < float(amount):
-        raise RuntimeError("رصيد محفظة الدفع غير كافٍ (%.2f USDT)" % bal)
-    nonce = int(rpc_call("eth_getTransactionCount", [acct.address, "pending"], "mainnet"), 16)
-    gas_price = int(rpc_call("eth_gasPrice", [], "mainnet"), 16)
-    tx = {"nonce": nonce, "gasPrice": gas_price, "gas": 80000,
-          "to": bytes.fromhex(payout_token()[2:]), "value": 0,
-          "data": payout_data(to, amount), "chainId": PAYOUT_CHAIN}
-    signed = acct.sign_transaction(tx)
-    raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
-    return rpc_call("eth_sendRawTransaction", ["0x" + raw.hex()], "mainnet")
-
-
 def ref_rates():
     """Commission percent per level, level 1 first. Admin setting 'ref_levels', e.g. 10,5,3,1,1."""
     raw = cfg("ref_levels") or "10,5,3,1,1"
@@ -1562,29 +1503,22 @@ def admin_decide(chat_id, admin_id, kind, item_id, approve):
             cl = x("UPDATE withdrawals SET status='processing' WHERE id=? AND status='pending'", (item_id,))
             if getattr(cl, "rowcount", 1) != 1:
                 return {"error": "الطلب قيد المعالجة أو اتحسم قبل كده."}
-            # One click here sends the money: the payout wallet signs and broadcasts the
-            # USDT transfer, and the request only leaves "pending" once the node accepts it.
-            if not hot_wallet_address():
-                x("UPDATE withdrawals SET status='pending' WHERE id=? AND status='processing'", (item_id,))
-                return {"error": "محفظة الدفع غير مضبوطة. أضف مفتاح محفظة الدفع في إعدادات السيرفر أولاً."}
-            try:
-                txh = send_usdt(r["address"], float(r["amount"]))
-            except Exception as e:
-                print("withdraw transfer failed:", e, flush=True)
-                x("UPDATE withdrawals SET status='pending' WHERE id=? AND status='processing'", (item_id,))
-                return {"error": "فشل التحويل: " + str(e)[:120] + " — الطلب لسه معلّق، مفيش فلوس اتحركت."}
+            # Payouts are manual end to end: approving marks the request paid out and the
+            # admin sends the USDT from his own wallet. Nothing signs on the server.
             x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (r["amount"], r["user_id"]))
             if txh:
                 try:
                     x("UPDATE withdrawals SET txid=? WHERE id=?", (txh, item_id))
                 except Exception:
                     pass
-            link = explorer_tx(txh, "mainnet") if txh else ""
+            link = ""
             notify_user(r["user_id"], "تم السحب بنجاح بقيمة " + money(r["amount"]) + ((" | " + link) if link else ""), "wd", float(r["amount"]), txh or (r["address"] or ""), "approved")
             send(r["user_id"], f"✅ <b>تم تحويل {money(r['amount'])}</b>" + FOOT, tabbar("me"))
         x(f"UPDATE {table} SET status='approved', decided=? WHERE id=?", (time.time(), item_id))
         alog(admin_id, f"موافقة على {'تعبئة' if kind == 'dep' else 'سحب'} #{item_id}", r["user_id"], r["amount"], "")
-        return {"msg": "تم الاعتماد" + (" — " + explorer_tx(txh, "mainnet") if txh else "")}
+        if kind == "wd":
+            return {"msg": "تم الاعتماد. حوّل %s USDT إلى %s من محفظتك." % (money(r["amount"]), r["address"] or "")}
+        return {"msg": "تم الاعتماد"}
     else:
         cl = x(f"UPDATE {table} SET status='rejected', decided=? WHERE id=? AND status='pending'", (time.time(), item_id))
         if getattr(cl, "rowcount", 1) != 1:
@@ -3295,6 +3229,7 @@ class Web(BaseHTTPRequestHandler):
                          "WHERE w.status='pending' ORDER BY w.id")
             return {"items": [{"id": r["id"], "user_id": r["user_id"], "amount": float(r["amount"]),
                                "method": r["method"] if kind == "dep" else "",
+                               "address": (r["address"] or "") if kind == "wd" else "",
                                "name": (r["first_name"] or "") + " @" + (r["username"] or "-"),
                                "ts": dstr(r["ts"])} for r in rows]}
         if action == "admin/balance":
