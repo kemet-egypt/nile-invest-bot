@@ -1025,27 +1025,47 @@ def hot_wallet_address():
         return ""
 
 
+PAYOUT_CHAIN = 56
+
+
+def payout_token():
+    """Payouts go out in real BNB Chain USDT, whatever the deposit settings say."""
+    return BSC_USDT["mainnet"]
+
+
+def payout_data(to, amount):
+    amount_units = int(round(float(amount) * 10 ** 18))
+    return "0xa9059cbb" + _pad32(to) + _pad32(hex(amount_units)[2:])
+
+
+def token_balance(addr, token=None, net="mainnet"):
+    token = token or payout_token()
+    try:
+        res = rpc_call("eth_call", [{"to": token, "data": "0x70a08231" + _pad32(addr)}, "latest"], net)
+        return int(res or "0x0", 16) / float(10 ** 18)
+    except Exception as e:
+        print("token_balance:", e, flush=True)
+        return 0.0
+
+
 def send_usdt(to, amount):
+    """Signs and broadcasts a real USDT transfer on BNB Chain from the payout wallet."""
     from eth_account import Account
     key = hot_wallet_key()
     if not key:
-        raise RuntimeError("no hot wallet key")
+        raise RuntimeError("مفتاح محفظة الدفع غير مضبوط")
     acct = Account.from_key(key)
-    net = bsc_network()
-    if net != "testnet" and os.environ.get("ALLOW_MAINNET") != "1":
-        raise RuntimeError("mainnet disabled")
-    contract = BSC_USDT.get(net, BSC_USDT["testnet"])
-    chain = 56 if net == "mainnet" else 97
-    nonce = int(rpc_call("eth_getTransactionCount", [acct.address, "pending"]), 16)
-    gas_price = int(rpc_call("eth_gasPrice", []), 16)
-    amount_units = int(round(float(amount) * 10 ** 18))
-    data = ("0xa9059cbb" + to.lower().replace("0x", "").rjust(64, "0")
-            + hex(amount_units)[2:].rjust(64, "0"))
+    bal = token_balance(acct.address)
+    if bal + 1e-9 < float(amount):
+        raise RuntimeError("رصيد محفظة الدفع غير كافٍ (%.2f USDT)" % bal)
+    nonce = int(rpc_call("eth_getTransactionCount", [acct.address, "pending"], "mainnet"), 16)
+    gas_price = int(rpc_call("eth_gasPrice", [], "mainnet"), 16)
     tx = {"nonce": nonce, "gasPrice": gas_price, "gas": 80000,
-          "to": bytes.fromhex(contract[2:]), "value": 0, "data": data, "chainId": chain}
+          "to": bytes.fromhex(payout_token()[2:]), "value": 0,
+          "data": payout_data(to, amount), "chainId": PAYOUT_CHAIN}
     signed = acct.sign_transaction(tx)
     raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
-    return rpc_call("eth_sendRawTransaction", ["0x" + raw.hex()])
+    return rpc_call("eth_sendRawTransaction", ["0x" + raw.hex()], "mainnet")
 
 
 def ref_rates():
@@ -1120,7 +1140,7 @@ def credit_deposit(dep, txhash, net=None):
 
 BSC_RPC = {
     "testnet": "https://bsc-testnet-rpc.publicnode.com",
-    "mainnet": "https://bsc-dataseed.binance.org",
+    "mainnet": "https://bsc-rpc.publicnode.com",
 }
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
@@ -1137,43 +1157,50 @@ def rpc_call(method, params, net=None):
     return data.get("result") if isinstance(data, dict) else None
 
 
+def deposit_scan(last_head):
+    """One pass over the deposit address: any USDT transfer in credits its pending request."""
+    addr = (str(cfg("deposit_address") or "") or "").strip()
+    if len(addr) < 20 or addr.lower() == "0x" + "0" * 40:
+        return last_head
+    net = deposit_net()
+    contract = deposit_token()
+    head = int(rpc_call("eth_blockNumber", [], net), 16)
+    conf = 15 if net == "mainnet" else 5
+    safe = head - conf
+    start = max(0, (last_head or safe - 900) - 5)
+    start = max(start, safe - 1200)
+    pad = "0x" + "0" * 24 + addr.lower()[2:]
+    logs = rpc_call("eth_getLogs", [{
+        "fromBlock": hex(start), "toBlock": hex(safe),
+        "address": contract, "topics": [TRANSFER_TOPIC, None, pad]}], net) or []
+    for lg in logs:
+        if not isinstance(lg, dict) or lg.get("removed"):
+            continue
+        txh = (lg.get("transactionHash") or "").strip()
+        if not txh or one("SELECT id FROM deposits WHERE txid=?", (txh,)):
+            continue
+        try:
+            val = int(lg.get("data") or "0x0", 16) / float(10 ** 18)
+        except Exception:
+            continue
+        dep = one("SELECT * FROM deposits WHERE status='pending' AND txid='' AND ABS(amount - ?) < 0.000001 ORDER BY id LIMIT 1",
+                  (round(val, 6),))
+        if dep:
+            if credit_deposit(dep, txh, net):
+                try:
+                    x("UPDATE deposits SET flag=? WHERE status='pending' AND ABS(amount - ?) < 0.000001",
+                      ("نفس المبلغ مع الطلب #%s - راجع" % dep["id"], float(dep["amount"])))
+                except Exception:
+                    pass
+    return safe
+
+
 def deposit_watcher():
     time.sleep(6)
     last_head = 0
     while True:
         try:
-            addr = (str(cfg("deposit_address") or "") or "").strip()
-            if len(addr) >= 20 and addr.lower() != "0x" + "0" * 40:
-                net = deposit_net()
-                contract = deposit_token()
-                head = int(rpc_call("eth_blockNumber", [], net), 16)
-                conf = 15 if net == "mainnet" else 5
-                safe = head - conf
-                start = max(0, (last_head or safe - 900) - 5)
-                pad = "0x" + "0" * 24 + addr.lower()[2:]
-                logs = rpc_call("eth_getLogs", [{
-                    "fromBlock": hex(start), "toBlock": hex(safe),
-                    "address": contract, "topics": [TRANSFER_TOPIC, None, pad]}], net) or []
-                last_head = safe
-                for lg in logs:
-                    if not isinstance(lg, dict) or lg.get("removed"):
-                        continue
-                    txh = (lg.get("transactionHash") or "").strip()
-                    if not txh or one("SELECT id FROM deposits WHERE txid=?", (txh,)):
-                        continue
-                    try:
-                        val = int(lg.get("data") or "0x0", 16) / float(10 ** 18)
-                    except Exception:
-                        continue
-                    dep = one("SELECT * FROM deposits WHERE status='pending' AND txid='' AND ABS(amount - ?) < 0.000001 ORDER BY id LIMIT 1",
-                              (round(val, 6),))
-                    if dep:
-                        if credit_deposit(dep, txh, net):
-                            try:
-                                x("UPDATE deposits SET flag=? WHERE status='pending' AND ABS(amount - ?) < 0.000001",
-                                  ("نفس المبلغ مع الطلب #%s - راجع" % dep["id"], float(dep["amount"])))
-                            except Exception:
-                                pass
+            last_head = deposit_scan(last_head)
         except Exception as e:
             print("deposit_watcher:", e, flush=True)
         time.sleep(45)
@@ -1535,20 +1562,29 @@ def admin_decide(chat_id, admin_id, kind, item_id, approve):
             cl = x("UPDATE withdrawals SET status='processing' WHERE id=? AND status='pending'", (item_id,))
             if getattr(cl, "rowcount", 1) != 1:
                 return {"error": "الطلب قيد المعالجة أو اتحسم قبل كده."}
-            # Payouts stay manual: approving marks the request paid out and the admin
-            # sends the USDT from his own wallet. The app never signs a transfer.
+            # One click here sends the money: the payout wallet signs and broadcasts the
+            # USDT transfer, and the request only leaves "pending" once the node accepts it.
+            if not hot_wallet_address():
+                x("UPDATE withdrawals SET status='pending' WHERE id=? AND status='processing'", (item_id,))
+                return {"error": "محفظة الدفع غير مضبوطة. أضف مفتاح محفظة الدفع في إعدادات السيرفر أولاً."}
+            try:
+                txh = send_usdt(r["address"], float(r["amount"]))
+            except Exception as e:
+                print("withdraw transfer failed:", e, flush=True)
+                x("UPDATE withdrawals SET status='pending' WHERE id=? AND status='processing'", (item_id,))
+                return {"error": "فشل التحويل: " + str(e)[:120] + " — الطلب لسه معلّق، مفيش فلوس اتحركت."}
             x("UPDATE users SET total_withdraw = total_withdraw + ? WHERE user_id=?", (r["amount"], r["user_id"]))
             if txh:
                 try:
                     x("UPDATE withdrawals SET txid=? WHERE id=?", (txh, item_id))
                 except Exception:
                     pass
-            link = explorer_tx(txh) if txh else ""
+            link = explorer_tx(txh, "mainnet") if txh else ""
             notify_user(r["user_id"], "تم السحب بنجاح بقيمة " + money(r["amount"]) + ((" | " + link) if link else ""), "wd", float(r["amount"]), txh or (r["address"] or ""), "approved")
             send(r["user_id"], f"✅ <b>تم تحويل {money(r['amount'])}</b>" + FOOT, tabbar("me"))
         x(f"UPDATE {table} SET status='approved', decided=? WHERE id=?", (time.time(), item_id))
         alog(admin_id, f"موافقة على {'تعبئة' if kind == 'dep' else 'سحب'} #{item_id}", r["user_id"], r["amount"], "")
-        return {"msg": "تم الاعتماد" + (" — " + explorer_tx(txh) if txh else "")}
+        return {"msg": "تم الاعتماد" + (" — " + explorer_tx(txh, "mainnet") if txh else "")}
     else:
         cl = x(f"UPDATE {table} SET status='rejected', decided=? WHERE id=? AND status='pending'", (time.time(), item_id))
         if getattr(cl, "rowcount", 1) != 1:
